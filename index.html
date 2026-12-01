@@ -7510,7 +7510,9 @@ const GemTTS = {
     if (bp === 'dualF' || bp === 'dual') { const g = this.gender(this.pov(fl)); return g === 'f' ? (S.gemF || 'Sulafat') : (S.gemM || 'Charon'); }
     if (bp === 'f') return S.gemF || 'Sulafat';
     if (bp === 'm') return S.gemM || 'Charon';
-    if (!S.gemDual) return S.gemVoice || 'Charon';
+    // two narrators (a woman's chapters, a man's chapters) only in books told that way (Off-Campus) or set so for that book; every other book: one voice
+    const r = Book.rec || {}, twoPov = /off-?campus|briar/i.test((r.series || '') + ' ' + ((r.seriesT && r.seriesT.en) || ''));
+    if (!S.gemDual || !twoPov) return S.gemVoice || 'Charon';
     const g = this.gender(this.pov(fl));
     return g === 'f' ? (S.gemF || 'Sulafat') : (S.gemM || 'Charon');
   },
