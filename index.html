@@ -6479,6 +6479,9 @@ const NeuralPlayer = {
     // the phone is generating slower than it reads: say so once, with what helps
     if (wasAhead && this.k > 0 && Date.now() - waitFrom > 2500 && ++this.behind === 2 && !this.toldBehind) { this.toldBehind = true; toast(t('vozBehind'), 7000); }
     if (tok !== this.token || !TTS.playing) return;
+    // a fresh copy of the audio: Safari sometimes stalls forever on audio read straight out of the phone's storage
+    try { b = new Blob([await b.arrayBuffer()], { type: 'audio/wav' }); } catch (e) { }
+    if (tok !== this.token || !TTS.playing) return;
     const u = URL.createObjectURL(b); this.urls.push(u); if (this.urls.length > 6) URL.revokeObjectURL(this.urls.shift());
     const a = this.audio; this.silent = false; a.ontimeupdate = null; a.src = u; a.playbackRate = S.ttsRate || 1;
     let at = this.resumeAt; this.resumeAt = 0; const frac = this.resumeFrac; this.resumeFrac = 0;
@@ -6488,6 +6491,16 @@ const NeuralPlayer = {
       if (at > 0) { await new Promise(r => { if (a.readyState >= 1) r(); else { a.addEventListener('loadedmetadata', r, { once: true }); setTimeout(r, 3000); } }); try { a.currentTime = at; } catch (e) { } }
       await a.play(); NeuralPlayer.unlocked = true; this.playedCh = true; VLog.add('play ok at=' + at);
     } catch (e) { VLog.add('ERRO play ' + (e && e.name) + ' ' + (e && e.message)); TTS.pause(); if (e && e.name === 'NotAllowedError') toast(t('tapToPlay'), 5000); return; }
+    // stuck at the start ("stalled"): load the same passage again, up to twice, instead of sitting in silence
+    const k0 = this.k, from0 = at > 0 ? at : 0;
+    const watch = (n) => setTimeout(async () => {
+      if (tok !== this.token || !TTS.playing || this.k !== k0 || a.currentTime > from0 + 0.05) return;
+      VLog.add('áudio parado no começo do trecho ' + k0 + ': carregando de novo (' + n + ')');
+      if (n > 2) { this.start(++this.token); return; }
+      try { const b2 = new Blob([await b.arrayBuffer()], { type: 'audio/wav' }), u2 = URL.createObjectURL(b2); this.urls.push(u2); a.src = u2; a.playbackRate = S.ttsRate || 1; if (from0) { try { a.currentTime = from0; } catch (e) { } } await a.play(); } catch (e) { VLog.add('recarga falhou ' + (e && e.name)); }
+      watch(n + 1);
+    }, 4000);
+    watch(1);
     this.posAt = 0; a.ontimeupdate = () => this.liveTick(c);
     this.meta();
     // generate the next passages while this one plays (one at a time: the phone does the work)
