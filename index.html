@@ -5550,7 +5550,7 @@ const TTS = {
   },
   // the chapter announcement made ahead, so the turn to the next chapter never waits
   async annPrep(text) {
-    if (!text || S.ttsAnnounce === false || Voices.engine() !== 'gemini' || !S.gemKey) return;
+    return; // (no announcements with the AI voice)
     const key = 'ann:gemini:' + GemTTS.voiceNow() + ':' + GemTTS.VER + ':' + text;
     if (await DB.get('kv', key).catch(() => null)) return;
     const blob = await GemTTS.synth(text, GemTTS.voiceNow(), this.lang()); if (blob) await DB.put('kv', key, blob).catch(() => { });
@@ -5580,7 +5580,8 @@ const TTS = {
     N.announcing = false; setTimeout(() => URL.revokeObjectURL(u), 2000);
   },
   async nextChapter() {
-    const ann = this.playing && S.ttsAnnounce !== false;
+    // AI voice: no separate spoken announcements (each one is a request, and Google allows 100 a day); the chapter's own title is read
+    const ann = this.playing && S.ttsAnnounce !== false && !(Voices.engine() === 'gemini' && S.gemKey);
     VLog.add('próximo capítulo: de ' + Book.ch + ' playing=' + this.playing);
     // safety: two chapter jumps in a row without any audio playing between them means something is wrong; stop instead of racing ahead
     if (this.engineAudio() && Voices.engine() === 'gemini' && !NeuralPlayer.ab && this.lastNext && Date.now() - this.lastNext < 15000 && !NeuralPlayer.playedCh) { VLog.add('dois pulos seguidos sem tocar nada: pausando'); this.lastNext = 0; this.pause(); return; }
