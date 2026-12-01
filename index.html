@@ -7500,8 +7500,8 @@ const GemTTS = {
   },
   style(lang) {
     return lang === 'en'
-      ? 'Keep exactly the same narrator voice, pitch and tone from start to finish. Professional audiobook narration, natural, warm and immersive voice. Calm, natural pace with nuance: tension in tense moments, lightness and humor in funny moments, emotion in sad moments, intimacy in romantic moments. Bring the dialogue to life with a distinct manner for each character.'
-      : 'Mantenha exatamente a mesma voz, altura e timbre do narrador do começo ao fim. Narração brasileira de audiolivro profissional, voz natural, calorosa e envolvente. Ritmo calmo e natural, com nuances: tensão nos momentos de tensão, leveza e humor nos momentos engraçados, emoção nos momentos tristes, intimidade nos momentos românticos. Dá vida às falas, com um jeito diferente para cada personagem.';
+      ? 'This passage continues directly from the previous one, in the middle of an audiobook: keep exactly the same narrator voice, pitch, volume, energy and timbre from start to finish, including titles, quotations and epigraphs (read them in the same register, without changing the voice). Professional audiobook narration, natural, warm and immersive voice. Calm, natural pace with nuance: tension in tense moments, lightness and humor in funny moments, emotion in sad moments, intimacy in romantic moments. Bring the dialogue to life with a distinct manner for each character.'
+      : 'Este trecho é a continuação direta do anterior, no meio de um audiolivro: mantenha exatamente a mesma voz, altura, volume, energia e timbre do narrador, do começo ao fim, inclusive em títulos, citações e epígrafes (leia-os no mesmo registro, sem mudar a voz). Narração brasileira de audiolivro profissional, voz natural, calorosa e envolvente. Ritmo calmo e natural, com nuances: tensão nos momentos de tensão, leveza e humor nos momentos engraçados, emoção nos momentos tristes, intimidade nos momentos românticos. Dá vida às falas, com um jeito diferente para cada personagem.';
   },
   async synth(text, voice, lang) {
     if (!S.gemKey) throw new Error(t('gemNoKey'));
@@ -7666,7 +7666,9 @@ const GemTTS = {
     const m = this.f0(f, rate); if (!m) return { f, m: 0, ref: 0 };
     let list = []; try { list = JSON.parse(localStorage.getItem(this.refKey(voice)) || '[]'); } catch (e) { }
     if (list.length < 5) { list.push(m); try { localStorage.setItem(this.refKey(voice), JSON.stringify(list)); } catch (e) { } }
-    const ref = list.slice().sort((a, b) => a - b)[list.length >> 1];
+    // the narrator's natural pitch, measured on many passages: the book follows it (an epigraph read in another register no longer sets the tone)
+    const KNOWN = { Charon: 101 };
+    const ref = KNOWN[voice] || list.slice().sort((a, b) => a - b)[list.length >> 1];
     let semis = 12 * Math.log2(ref / m); if (Math.abs(semis) < 0.25) return { f, m, ref };
     semis = Math.max(-2.5, Math.min(2.5, semis));
     return { f: this.shift(f, Math.pow(2, semis / 12)), m, ref };
@@ -7696,7 +7698,7 @@ const GemTTS = {
       let g = f, fixed = false;
       if (cut >= 0) { g = f.slice(0, cut); fixed = true; }
       if (this.noise(g, rate).length) return 'bad';
-      if (voice) { const mm = this.match(g, rate, voice); if (mm.f !== g) { g = mm.f; fixed = true; } }
+      if (voice) { const mm = this.match(g, rate, voice); VLog.add('tom (guardado) ' + Math.round(mm.m) + ' Hz → ' + Math.round(mm.ref) + ' Hz'); if (mm.f !== g) { g = mm.f; fixed = true; } }
       return fixed ? wavBlob(g, rate) : null;
     } catch (e) { return null; }
   },
