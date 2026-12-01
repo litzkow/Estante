@@ -216,9 +216,7 @@ const NeuralPlayer = {
       let b = await DB.get('kv', k).catch(() => null);
       if (b && Voices.engine() === 'gemini' && !(this.ok || (this.ok = new Set())).has(k)) {
         // older passages (made before the pitch matching) are matched once and saved; 'tom:' marks the ones already done
-        let done = false; try { done = !!localStorage.getItem('tom:' + k); } catch (e) { }
-        const fx = await GemTTS.fixBlob(b, done ? null : (voice || '').startsWith('g:') && voice !== 'g:auto' ? voice.slice(2) : GemTTS.voiceNow());
-        try { localStorage.setItem('tom:' + k, '1'); } catch (e) { }
+        const fx = await GemTTS.fixBlob(b);
         if (fx === 'bad') { DB.del('kv', k).catch(() => { }); b = null; }
         else { if (fx) { b = fx; DB.put('kv', k, b).catch(() => { }); } this.ok.add(k); }
       }

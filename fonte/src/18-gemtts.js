@@ -11,7 +11,7 @@ const FEMALE_NAMES = new Set(('hannah grace sabrina allie summer brenna demi tay
   'hermione luna ginny mikasa elizabeth bella alice clara beatriz helena mariana camila larissa karina paula amanda').split(' '));
 const GemTTS = {
   MODEL: 'gemini-3.8-flash-tts',
-  VER: 'n1', // narrador único (01/12/2026)
+  VER: 'n2', // narrador único, sem mexer na altura da voz (01/12/2026)
   // Google's price for this model (per 1M tokens): promo until 31 Dec 2026, doubles on 1 Jan 2027. Audio = 25 tokens per second.
   price() { return Date.now() < Date.UTC(2027, 0, 1) ? { in: 0.5, out: 9 } : { in: 1, out: 18 }; },
   perHour() { return 90000 * this.price().out / 1e6; },
@@ -94,7 +94,8 @@ const GemTTS = {
     f = best.f; rate = best.rate;
     const bad = this.noise(f, rate);
     if (bad.length) this.mute(f, rate, bad);
-    try { const mm = this.match(f, rate, voice); f = mm.f; VLog.add('tom ' + Math.round(mm.m) + ' Hz → ' + Math.round(mm.ref) + ' Hz'); } catch (e) { }
+    // (no pitch moving: moving the pitch also moved the timbre and made a different-sounding person; only measured, for the record)
+    try { VLog.add('tom ' + Math.round(this.f0(f, rate)) + ' Hz'); } catch (e) { }
     const blob = wavBlob(f, rate), sec = f.length / rate;
     VLog.add('voz gerada ' + sec.toFixed(1) + 's de ' + text.length + ' letras: ' + text.slice(0, 40));
     const s2 = this.spend(); s2.usd += usd; s2.sec += sec; s2.req++; s2.dreq = (s2.dreq || 0) + 1;
@@ -265,7 +266,7 @@ const GemTTS = {
       let g = f, fixed = false;
       if (cut >= 0) { g = f.slice(0, cut); fixed = true; }
       if (this.noise(g, rate).length) return 'bad';
-      if (voice) { const mm = this.match(g, rate, voice); VLog.add('tom (guardado) ' + Math.round(mm.m) + ' Hz → ' + Math.round(mm.ref) + ' Hz'); if (mm.f !== g) { g = mm.f; fixed = true; } }
+
       return fixed ? wavBlob(g, rate) : null;
     } catch (e) { return null; }
   },
