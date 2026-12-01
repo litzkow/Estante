@@ -191,7 +191,7 @@ const NeuralPlayer = {
       if (Book.rec !== rec || !TTS.open) return;
       const lang = c.lang || TTS.lang(), k = this.key(c, voice);
       if (await DB.get('kv', k).catch(() => null)) continue;
-      const b = await Voices.synth(c.t, speak, lang, null);
+      const b = await Voices.synth(c.t, speak, lang, null); try { localStorage.setItem('tom:' + k, '1'); } catch (e) { }
       await DB.put('kv', k, b).catch(() => { }); GemTTS.remember(k, b.size);
     }
     (this.prepped = this.prepped || new Set()).add(done);
@@ -214,11 +214,14 @@ const NeuralPlayer = {
       const k = this.key(c, voice);
       let b = await DB.get('kv', k).catch(() => null);
       if (b && Voices.engine() === 'gemini' && !(this.ok || (this.ok = new Set())).has(k)) {
-        const fx = await GemTTS.fixBlob(b);
+        // older passages (made before the pitch matching) are matched once and saved; 'tom:' marks the ones already done
+        let done = false; try { done = !!localStorage.getItem('tom:' + k); } catch (e) { }
+        const fx = await GemTTS.fixBlob(b, done ? null : (voice || '').startsWith('g:') && voice !== 'g:auto' ? voice.slice(2) : GemTTS.voiceNow());
+        try { localStorage.setItem('tom:' + k, '1'); } catch (e) { }
         if (fx === 'bad') { DB.del('kv', k).catch(() => { }); b = null; }
         else { if (fx) { b = fx; DB.put('kv', k, b).catch(() => { }); } this.ok.add(k); }
       }
-      if (!b) { b = await Voices.synth(c.t, voice, lang, show ? pc => TTS.loading(pc) : null); DB.put('kv', k, b).then(() => { if (Voices.engine() === 'gemini') GemTTS.remember(k, b.size); }).catch(() => { }); }
+      if (!b) { try { localStorage.setItem('tom:' + k, '1'); } catch (e) { } b = await Voices.synth(c.t, voice, lang, show ? pc => TTS.loading(pc) : null); DB.put('kv', k, b).then(() => { if (Voices.engine() === 'gemini') GemTTS.remember(k, b.size); }).catch(() => { }); }
       return b;
     })();
     this.ahead.set(i, p); p.catch(() => this.ahead.delete(i));

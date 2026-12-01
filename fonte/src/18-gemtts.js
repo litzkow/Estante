@@ -76,7 +76,7 @@ const GemTTS = {
     // lower temperature and a fixed seed per voice: the same narrator every passage, without drifting into another voice
     const body = JSON.stringify({
       contents: [{ role: 'user', parts: [{ text, speechMetadata: { style: this.style(lang) } }] }],
-      generationConfig: Object.assign({ responseModalities: ['AUDIO'] }, this.plain ? {} : { temperature: 0.7, seed: 1009 + voice.length }, { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } }),
+      generationConfig: Object.assign({ responseModalities: ['AUDIO'] }, this.plain ? {} : { temperature: 0.5, seed: 1009 + voice.length }, { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } }),
     });
     // every passage is checked before it plays: long silences are shortened (the voice sometimes "freezes" while the clock runs),
     // and a passage much shorter or longer than its text (the voice skipped sentences or rambled) is asked for again, once
@@ -93,6 +93,7 @@ const GemTTS = {
     f = best.f; rate = best.rate;
     const bad = this.noise(f, rate);
     if (bad.length) this.mute(f, rate, bad);
+    try { const mm = this.match(f, rate, voice); f = mm.f; VLog.add('tom ' + Math.round(mm.m) + ' Hz → ' + Math.round(mm.ref) + ' Hz'); } catch (e) { }
     const blob = wavBlob(f, rate), sec = f.length / rate;
     VLog.add('voz gerada ' + sec.toFixed(1) + 's de ' + text.length + ' letras: ' + text.slice(0, 40));
     const s2 = this.spend(); s2.usd += usd; s2.sec += sec; s2.req++; s2.dreq = (s2.dreq || 0) + 1;
@@ -184,6 +185,58 @@ const GemTTS = {
     const out = new Float32Array(parts.reduce((a, p) => a + p.length, 0)); let o = 0; for (const p of parts) { out.set(p, o); o += p.length; }
     return out;
   },
+  // ---------- same pitch through the whole book ----------
+  // each request to Google comes back a little higher or lower (up to ~2 semitones apart), which sounds like a different voice.
+  // Every passage is measured (the voice's fundamental pitch) and gently moved to the book's own reference pitch.
+  f0(f, rate) {
+    const st = 2, sr = rate / st, fl = Math.round(sr * 0.04), hop = Math.round(sr * 0.1), lo = Math.round(sr / 300), hi = Math.round(sr / 60), vals = [];
+    const n = Math.floor(f.length / st), x = new Float32Array(n); for (let i = 0; i < n; i++) x[i] = f[i * st];
+    for (let s0 = 0; s0 + fl + hi < n; s0 += hop) {
+      let e = 0; for (let i = s0; i < s0 + fl; i++) e += x[i] * x[i];
+      if (Math.sqrt(e / fl) < 0.03) continue;
+      let best = 0, bl = 0;
+      for (let lag = lo; lag <= hi; lag++) {
+        let c = 0, e2 = 0; for (let i = s0; i < s0 + fl; i++) { c += x[i] * x[i + lag]; e2 += x[i + lag] * x[i + lag]; }
+        const r = c / Math.sqrt(e * e2 + 1e-9); if (r > best) { best = r; bl = lag; }
+      }
+      if (best > 0.5 && bl) vals.push(sr / bl);
+    }
+    if (vals.length < 20) return 0;
+    vals.sort((a, b) => a - b); return vals[vals.length >> 1];
+  },
+  refKey(voice) { return 'f0ref:' + this.bookKey() + '|' + voice; },
+  // pitch moved by resampling, then the length put back with WSOLA (overlap-add that keeps the rhythm of speech)
+  shift(f, r) {
+    const n = Math.floor(f.length / r), y = new Float32Array(n);
+    for (let i = 0; i < n; i++) { const p = i * r, k = Math.floor(p), w = p - k; y[i] = (f[k] || 0) * (1 - w) + (f[k + 1] || 0) * w; }
+    const N = 480, Hs = N / 2, Ha = Hs / r, T = 120, out = new Float32Array(f.length + N), win = new Float32Array(N);
+    for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / N);
+    let prev = 0;
+    for (let k = 0; k * Hs + N < out.length; k++) {
+      const nom = Math.round(k * Ha); if (nom + N + T >= n) break;
+      let pos = nom;
+      if (k > 0) {
+        const nat = prev + Hs; let best = -Infinity;
+        for (let d = -T; d <= T; d += 2) {
+          const q = nom + d; if (q < 0) continue; let c = 0;
+          for (let i = 0; i < N; i += 4) c += y[q + i] * y[nat + i];
+          if (c > best) { best = c; pos = q; }
+        }
+      }
+      const o = k * Hs; for (let i = 0; i < N; i++) out[o + i] += y[pos + i] * win[i];
+      prev = pos;
+    }
+    return out.subarray(0, f.length);
+  },
+  match(f, rate, voice) {
+    const m = this.f0(f, rate); if (!m) return { f, m: 0, ref: 0 };
+    let list = []; try { list = JSON.parse(localStorage.getItem(this.refKey(voice)) || '[]'); } catch (e) { }
+    if (list.length < 5) { list.push(m); try { localStorage.setItem(this.refKey(voice), JSON.stringify(list)); } catch (e) { } }
+    const ref = list.slice().sort((a, b) => a - b)[list.length >> 1];
+    let semis = 12 * Math.log2(ref / m); if (Math.abs(semis) < 0.25) return { f, m, ref };
+    semis = Math.max(-2.5, Math.min(2.5, semis));
+    return { f: this.shift(f, Math.pow(2, semis / 12)), m, ref };
+  },
   mute(f, rate, bad) {
     const fade = Math.round(rate * 0.015);
     for (const [a, b] of bad) for (let i = Math.max(0, a - fade); i < Math.min(f.length, b + fade); i++) {
@@ -192,7 +245,7 @@ const GemTTS = {
   },
   // audio already kept on the phone: the static burst at its end (from the old reading) is cut off, free, without asking Google again.
   // Returns the fixed audio, 'bad' if it has static in the middle (made again), or null when it is fine.
-  async fixBlob(blob) {
+  async fixBlob(blob, voice) {
     try {
       const buf = await blob.arrayBuffer(); if (buf.byteLength < 48) return null;
       const dv = new DataView(buf), rate = dv.getUint32(24, true) || 24000, n = (buf.byteLength - 44) >> 1, f = new Float32Array(n);
@@ -209,6 +262,7 @@ const GemTTS = {
       let g = f, fixed = false;
       if (cut >= 0) { g = f.slice(0, cut); fixed = true; }
       if (this.noise(g, rate).length) return 'bad';
+      if (voice) { const mm = this.match(g, rate, voice); if (mm.f !== g) { g = mm.f; fixed = true; } }
       return fixed ? wavBlob(g, rate) : null;
     } catch (e) { return null; }
   },
