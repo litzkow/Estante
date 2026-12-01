@@ -1168,7 +1168,7 @@ Return only JSON: {"lang":"source language code","page":"comic|prose","panels":[
   // the page with the translation lettered in; made once, kept on the device
   trImage(pg) {
     if (!this.rec.prefs.tr || !AI.fn || this.isCover(pg)) return Promise.resolve(null);
-    const key = 'ctimg:' + this.rec.id + ':' + pg.i + ':' + this.trLang() + ':v7';
+    const key = 'ctimg:' + this.rec.id + ':' + pg.i + ':' + this.trLang() + ':v8';
     if (pg.tKey === key && pg.tPromise) return pg.tPromise;
     pg.tKey = key;
     pg.tPromise = (async () => {
@@ -1238,7 +1238,8 @@ Return only JSON: {"lang":"source language code","page":"comic|prose","panels":[
     if (!force) {
       const c = await DB.get('kv', key).catch(() => null);
       // pages done before text pages and whole titles were understood: a text page or a page with a title is asked once more
-      const old = c && !c.page && ((c.items || []).some(it => it.kind === 'title') || (c.items || []).reduce((n, it) => n + String(it.text || '').length, 0) > 700 || (c.items || []).some(it => String(it.text || '').length > 260));
+      // pv 3: the hour between the text-page fix and the rules for handwriting and names: asked once more
+      const old = c && (c.pv === 3 || !c.page && ((c.items || []).some(it => it.kind === 'title') || (c.items || []).reduce((n, it) => n + String(it.text || '').length, 0) > 700 || (c.items || []).some(it => String(it.text || '').length > 260)));
       if (c && !old && ((c.items || []).length || c.pv >= 2)) return c;
     }
     if (GemTTS.over()) throw new Error(t('gemBudgetHit', { b: GemTTS.money(GemTTS.budget()) }));
@@ -1286,7 +1287,7 @@ Return only JSON: {"lang":"source language code","page":"comic|prose","panels":[
     if (raw.length && !items.length) throw new Error('unreadable reply');
     const panels = (j.panels || []).filter(b => Array.isArray(b) && b.length === 4 && b.every(v => isFinite(+v)) && b[2] > b[0] && b[3] > b[1]).map(b => b.map(Number));
     const page = j.page === 'prose' ? 'prose' : 'comic';
-    const data = { lang: j.lang || '', page, items, panels: page === 'prose' ? [] : panels, pv: 3 };
+    const data = { lang: j.lang || '', page, items, panels: page === 'prose' ? [] : panels, pv: 4 };
     DB.put('kv', key, data).catch(() => { });
     return data;
   },
