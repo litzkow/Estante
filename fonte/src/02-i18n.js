@@ -124,6 +124,7 @@ const STR = {
   noResults: ['Nada encontrado', 'No results'], nothingHere: ['Nada nesta seção ainda', 'Nothing in this section yet'],
   readOrder: ['Ordem de leitura', 'Reading order'],
   readOrderSub: ['A ordem certa para ler {s}, juntando os volumes e os livros do mesmo universo.', 'The right order to read {s}, with the volumes and the books of the same universe together.'],
+  readOrderSub2: ['A ordem certa para ler {s}.', 'The right order to read {s}.'],
   readOrderN: ['{n}º na ordem de leitura', '#{n} in reading order'],
   readOrderAny: ['Fora da ordem: leia quando quiser', 'Outside the order: read any time'],
   readNext: ['Próximo', 'Up next'],

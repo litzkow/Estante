@@ -126,7 +126,7 @@ const Lib = {
       else {
         chips.append(el('button', { class: 'chip on', onclick: () => this.closeFolder() }, icon('back'), t('shelfBack')),
           el('div', { class: 'fhead' }, el('b', { text: serName(this.series) }), el('span', { text: volCount(inF) })),
-          inF.some(b => b.rord) ? el('button', { class: 'chip rord-chip', onclick: () => this.readOrder(this.series) }, icon('list'), t('readOrder')) : null);
+          inF.length > 1 ? el('button', { class: 'chip rord-chip', onclick: () => this.readOrder(this.series) }, icon('list'), t('readOrder')) : null);
         hero.replaceChildren();
       }
     }
@@ -270,19 +270,25 @@ const Lib = {
     return el('div', { class: 'card' }, cover,
       el('div', { class: 'crow' },
         el('div', { class: 'ctext' }, el('div', { class: 'ctitle', text: this.series && b.series && b.snum ? volTitle(b) : bTitle(b) }),
-          el('div', { class: 'cmeta', text: this.series && b.series && b.snum ? [t('volumeN', { n: b.snum }), this.pctLabel(b)].filter(Boolean).join(' · ') : this.series && b.sextra && b.rord ? [t('readOrderN', { n: b.rord }), this.pctLabel(b)].filter(Boolean).join(' · ') : [b.author, this.pctLabel(b)].filter(Boolean).join(' · ') })),
+          el('div', { class: 'cmeta', text: this.series && b.series && b.snum ? [t('volumeN', { n: b.snum }), this.pctLabel(b)].filter(Boolean).join(' · ') : this.series && b.sextra && b.rord ? [t('readOrderN', { n: this.readRank(b) }), this.pctLabel(b)].filter(Boolean).join(' · ') : [b.author, this.pctLabel(b)].filter(Boolean).join(' · ') })),
         el('button', { class: 'icon more', 'aria-label': t('options'), onclick: () => this.menu(b) }, icon('more'))));
   },
   // the right order to read a series: numbered volumes and books of the same universe together, from obras.json "ordem"
-  readOrder(series) {
+  // every series has one: the numbered volumes in their order, books of the same universe where the library puts them
+  readList(series) {
     const bs = this.unique().filter(b => b.series === series);
     const pos = b => b.rord || (!b.sextra && b.snum) || 0;
-    const inOrder = bs.filter(pos).sort((a, b) => pos(a) - pos(b) || (a.sextra ? 1 : 0) - (b.sextra ? 1 : 0));
+    const inOrder = bs.filter(pos).sort((a, b) => pos(a) - pos(b) || (a.sextra ? 1 : 0) - (b.sextra ? 1 : 0) || natCmp(bTitle(a), bTitle(b)));
     const rest = bs.filter(b => !pos(b)).sort((a, b) => sOrd(a) - sOrd(b) || natCmp(bTitle(a), bTitle(b)));
+    return { inOrder, rest };
+  },
+  readRank(b) { if (!b || !b.series) return 0; const k = this.readList(b.series).inOrder.indexOf(b); return k + 1; },
+  readOrder(series) {
+    const { inOrder, rest } = this.readList(series);
     const next = inOrder.find(b => !b.finished);
     const s = Sheets.open({
       title: t('readOrder'), body: body => {
-        body.append(el('p', { class: 'muted ro-sub', text: t('readOrderSub', { s: serName(series) }) }));
+        body.append(el('p', { class: 'muted ro-sub', text: t([...inOrder, ...rest].some(b => b.sextra) ? 'readOrderSub' : 'readOrderSub2', { s: serName(series) }) }));
         const L = el('div', { class: 'list ro-list' });
         const row = (b, n) => {
           const th = recCover(b) instanceof Blob ? el('img', { src: URL.createObjectURL(recCover(b)), alt: '' }) : el('span', { text: (bTitle(b) || '?').slice(0, 1) });

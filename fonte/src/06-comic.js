@@ -375,6 +375,9 @@ function mergePanels(hs, as, W, H) {
       lastPos = Math.max(...cov); continue;
     }
     if (cov.length === 1) { lastPos = cov[0]; continue; }
+    // a small panel drawn on top of a bigger picture (an inset): it is read on its own, where the AI puts it
+    const host = hs.map((h, k) => k).find(k => inter(a, hs[k]) >= a.w * a.h * 0.8 && a.w * a.h <= hs[k].w * hs[k].h * 0.6);
+    if (host !== undefined && a.w * a.h > W * H * 0.015) { const p = host > lastPos ? host - 0.5 + (items.length * 0.001) : lastPos + 0.01; items.push({ pos: p, r: pad(a), gone: false, inset: true }); lastPos = Math.max(lastPos, p); continue; }
     // a panel only the AI saw (the analysis missed it): only where no analysed panel already is
     const over = hs.reduce((t, h) => t + inter(a, h), 0);
     if (over < a.w * a.h * 0.25 && a.w * a.h > W * H * 0.03) { items.push({ pos: lastPos + 0.5, r: pad(a), gone: false }); lastPos += 0.01; }
@@ -671,13 +674,45 @@ const Letter = {
     for (const x of list) {
       const size = x.bold ? x.fit : Math.min(x.fit, x.f0 * 1.05, common || x.fit);
       const p = 3, b = x.b;
-      cx.fillStyle = `rgb(${x.c.paper.join(',')})`; cx.fillRect(b.x0 - p, b.y0 - p, b.x1 - b.x0 + 2 * p, b.y1 - b.y0 + 2 * p);
+      this.eraseInk(cx, W, H, b, p, x.c);
       const L = wrap(x.tr, size, b.x1 - b.x0, x.bold); cx.font = font(size, x.bold); cx.fillStyle = `rgb(${x.c.ink.join(',')})`; cx.textBaseline = 'alphabetic';
       const lh = size * 1.28, total = L.length * lh; let y = b.y0 + (x.bold ? ((b.y1 - b.y0) - total) / 2 : 0) + size;
       cx.save(); cx.beginPath(); cx.rect(b.x0 - p, b.y0 - p, b.x1 - b.x0 + 2 * p, b.y1 - b.y0 + 2 * p); cx.clip();
       for (const l of L) { const lw = cx.measureText(l).width; cx.fillText(l, x.bold ? b.x0 + ((b.x1 - b.x0) - lw) / 2 : b.x0, y); y += lh; }
       cx.restore();
     }
+  },
+  // takes the old letters away and leaves the picture under them (a plain paper stays plain, art behind the
+  // words is filled in from the pixels around each letter instead of being covered by a box)
+  eraseInk(cx, W, H, b, p, c) {
+    const X0 = Math.max(0, Math.floor(b.x0 - p - 8)), Y0 = Math.max(0, Math.floor(b.y0 - p - 8)), X1 = Math.min(W, Math.ceil(b.x1 + p + 8)), Y1 = Math.min(H, Math.ceil(b.y1 + p + 8));
+    const w = X1 - X0, h = Y1 - Y0; if (w < 2 || h < 2) return;
+    const im = cx.getImageData(X0, Y0, w, h), d = im.data, n = w * h, m = new Uint8Array(n);
+    const dd = (k, q) => Math.hypot(d[k] - q[0], d[k + 1] - q[1], d[k + 2] - q[2]);
+    const bx0 = b.x0 - p - X0, by0 = b.y0 - p - Y0, bx1 = b.x1 + p - X0, by1 = b.y1 + p - Y0;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      if (x < bx0 || x > bx1 || y < by0 || y > by1) continue;
+      const k = (y * w + x) * 4; if (dd(k, c.ink) < dd(k, c.paper) * 0.9 || dd(k, c.ink) < 60) m[y * w + x] = 1;
+    }
+    // a little wider than the letters, so their soft edges go too
+    const m2 = new Uint8Array(n);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (m[y * w + x]) for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) { const yy = y + j, xx = x + i; if (yy >= 0 && yy < h && xx >= 0 && xx < w) m2[yy * w + xx] = 1; }
+    // fill from the nearest kept pixels: grow inwards ring by ring
+    let left = 0; for (let i = 0; i < n; i++) left += m2[i];
+    for (let pass = 0; pass < 60 && left; pass++) {
+      const fill = [];
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const i = y * w + x; if (!m2[i]) continue;
+        let r = 0, g = 0, bb = 0, k = 0;
+        for (const [ox, oy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1]]) { const xx = x + ox, yy = y + oy; if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue; const j = yy * w + xx; if (m2[j]) continue; const q = j * 4; r += d[q]; g += d[q + 1]; bb += d[q + 2]; k++; }
+        if (k >= 2) fill.push([i, r / k, g / k, bb / k]);
+      }
+      if (!fill.length) break;
+      for (const [i, r, g, bb] of fill) { const q = i * 4; d[q] = r; d[q + 1] = g; d[q + 2] = bb; m2[i] = 0; left--; }
+    }
+    // whatever was too far from any kept pixel takes the paper color
+    for (let i = 0; i < n; i++) if (m2[i]) { const q = i * 4; d[q] = c.paper[0]; d[q + 1] = c.paper[1]; d[q + 2] = c.paper[2]; }
+    cx.putImageData(im, X0, Y0);
   },
   async render(pg, data) {
     await this.ready();
@@ -724,7 +759,7 @@ const Letter = {
         let lo = g.rw, hi = -1; for (let y = g.tTop; y < g.tBot; y++) for (let x = 0; x < g.rw; x++) { const k = y * g.rw + x; if (g.K[k] && g.M[k]) { if (x < lo) lo = x; if (x > hi) hi = x; } }
         g.tL = lo; g.tR = hi;
       }
-      g.capH = med(runs.map(r => r[1] - r[0])); g.pitch = runs.length > 1 ? med(runs.slice(1).map((r, i) => r[0] - runs[i][0])) : 0;
+      g.capH = med(runs.map(r => r[1] - r[0])); g.capMax = runs.length ? Math.max(...runs.map(r => r[1] - r[0])) : 0; g.pitch = runs.length > 1 ? med(runs.slice(1).map((r, i) => r[0] - runs[i][0])) : 0;
       g.tc = runs.length ? (runs[0][0] + runs[runs.length - 1][1]) / 2 : (t + b) / 2;
     });
     // one letter size for the page, taken from the original lettering
@@ -740,7 +775,7 @@ const Letter = {
     for (const j of jobs) {
       this.tmode = j.title;
       if (j.title) { const sz = Math.max(4, j.g.capH) / this.capRatio(cx, true); this.tsx = 1; cx.font = this.fontFor(sz); const w = cx.measureText(j.orig).width - (j.g.nLines - 1) * cx.measureText(' ').width; this.tsx = j.tsx = j.g.lineW && w > 0 ? clamp(j.g.lineW / w, 0.8, 1.6) : 1; }
-      const g = j.g, cap0 = j.title && g.capH >= 4 ? g.capH : g.capH >= 4 && Math.abs(g.capH - pageCap) > pageCap * 0.3 ? clamp(g.capH, pageCap * 0.75, pageCap * 1.35) : pageCap;
+      const g = j.g, cap0 = j.title && g.capH >= 4 ? Math.max(g.capH, g.capMax || 0) : g.capH >= 4 && Math.abs(g.capH - pageCap) > pageCap * 0.3 ? clamp(g.capH, pageCap * 0.75, pageCap * 1.35) : pageCap;
       // smaller letters before leaving a balloon in the original language (a long word can't be split)
       for (const f of [1, 0.95, 0.9, 0.85, 0.8, 0.75, 0.7, 0.65, 0.6, 0.55, 0.5, 0.45, 0.4, 0.35, 0.3]) {
         const cap = cap0 * f, size = cap / (j.title ? this.capRatio(cx, true) : cr), lh = j.title ? (j.g.pitch > 0 ? j.g.pitch * f : cap * 1.5) : cap * pr, pad = Math.max(2, cap * 0.45);
@@ -1218,9 +1253,9 @@ Return only JSON: {"lang":"source language code","page":"comic|prose","panels":[
     cv.width = Math.round(pg.w * sc); cv.height = Math.round(pg.h * sc); cv.getContext('2d').drawImage(pg.img, 0, 0, cv.width, cv.height);
     const blob = await canvasBlob(cv, 'image/jpeg', 0.85);
     const lang = this.trLang() === 'en' ? 'English' : 'Brazilian Portuguese';
-    const prompt = `This is one page of a comic${this.dir === 'rtl' ? ' (manga, read right to left)' : ''}. Find every speech balloon, thought balloon and caption/narration box with text, and the chapter or story titles printed on the page (kind "title"; keep their capitalization; the box goes around the whole title, its big decorative words too: a title like THE NAME OF THE GAME is one item with one box around all of it, never only its small words). Leave out words that are part of the drawing (signs, labels, posters, the comic's logo). Leave out sound effects and the sounds people make (gasps, grunts, groans, sighs, screams: GASP!, UGH, ARGH, HMM, GLIK, AHH!, HUH?, OH!): they stay as drawn and must not be translated.
+    const prompt = `This is one page of a comic${this.dir === 'rtl' ? ' (manga, read right to left)' : ''}. Find every speech balloon, thought balloon and caption/narration box with text, and the chapter or story titles printed on the page (kind "title"; keep their capitalization; the box goes around the whole title, its big decorative words too: a title like THE NAME OF THE GAME is one item with one box around all of it, never only its small words). Leave out words that are part of the drawing (signs, labels, posters, the comic's logo, handwriting on the art such as notes on photos, sticky notes and scribbles). Leave out sound effects and the sounds people make (gasps, grunts, groans, sighs, screams: GASP!, UGH, ARGH, HMM, GLIK, AHH!, HUH?, OH!): they stay as drawn and must not be translated.
 For each one give its box as [ymin, xmin, ymax, xmax] normalized 0-1000 to this image: tightly around the words inside the balloon, never past the balloon's outline; the exact original text, and a natural ${lang} translation that keeps tone, humour and character voice, about as long as the original so it fits the same balloon (if the text is already in ${lang}, repeat it).
-Rules: one item per balloon, never merge two balloons, never split one balloon; keep names of people and places as they are; keep names of people and places as they are; keep the same wording for recurring expressions; list items in reading order (${this.dir === 'rtl' ? 'right to left' : 'left to right'}, top to bottom, panel by panel); conf is your confidence 0-1 that the text was read correctly.
+Rules: one item per balloon, never merge two balloons, never split one balloon; keep names of people, places, teams and groups as they are, and the comic's own name (The Boys stays The Boys); keep the same wording for recurring expressions; list items in reading order (${this.dir === 'rtl' ? 'right to left' : 'left to right'}, top to bottom, panel by panel); conf is your confidence 0-1 that the text was read correctly.
 Also list every panel of the page in reading order as tight boxes [ymin, xmin, ymax, xmax] normalized 0-1000 (follow the art's reading flow: a wide panel on top comes before the row below it; a tall panel at the left comes before the panels stacked at its right; a full-page splash is one panel; leave out page margins and gutters. When smaller panels sit on top of a bigger background picture, list the background picture first, as its visible part only (where it is not covered by the panels on top), then the panels on top in their own reading order.)
 Say what kind of page it is in "page": "prose" when the page is mostly running text in paragraphs or columns (an introduction, foreword, afterword, article, letters page, text page) instead of panels and balloons; otherwise "comic". On a prose page every paragraph is one item of kind "prose" with its own box (all of them, every column, in reading order: never skip a paragraph or a column), its title is kind "title", and "panels" is [].
 Return only JSON: {"lang":"source language code","page":"comic|prose","panels":[[..],..],"items":[{"box":[..],"kind":"speech|thought|caption|title|prose|sfx","text":"..","tr":"..","conf":0.9}]}`;
