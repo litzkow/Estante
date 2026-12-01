@@ -654,6 +654,18 @@ html.sheet-open,html.sheet-open body{background:var(--card) !important}
 #c-load.tr{background:rgba(0,0,0,.55)}
 #c-rot{position:absolute;left:50%;top:calc(env(safe-area-inset-top) + 14px);transform:translate(-50%,-8px);z-index:8;background:rgba(20,20,22,.82);color:#fff;font-size:13px;font-weight:600;padding:8px 14px;border-radius:999px;opacity:0;pointer-events:none;transition:opacity .3s,transform .3s;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);white-space:nowrap}
 #c-rot.on{opacity:1;transform:translate(-50%,0)}
+
+/* reading order of a series */
+.chip.rord-chip{margin-left:auto}
+.ro-sub{margin:0 0 6px;line-height:1.45;font-size:13.5px}
+.list button.li.ro-li{gap:12px;padding:10px 2px}
+.ro-n{flex:none;width:24px;height:24px;border-radius:50%;display:grid;place-items:center;font-size:12.5px;font-weight:700;background:var(--line);color:var(--fg)}
+.ro-li.cur .ro-n{background:var(--accent);color:#141518}
+.ro-li.read .ro-n{opacity:.55}
+.ro-th{flex:none;width:34px;height:51px;border-radius:4px;overflow:hidden;background:var(--line);display:grid;place-items:center;font-weight:700;color:var(--muted)}
+.ro-th img{width:100%;height:100%;object-fit:cover;display:block}
+.ro-next{flex:none;font-size:11.5px;font-weight:700;color:var(--accent);text-transform:uppercase;letter-spacing:.04em}
+.ro-h{font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;padding:16px 2px 4px}
 </style>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 </head>
@@ -1150,6 +1162,11 @@ const STR = {
   emptyText: ['Adicione uma HQ ou um livro que esteja no seu aparelho. Os arquivos ficam guardados só aqui; o progresso, os marcadores e os destaques sincronizam entre seus aparelhos.', 'Add a comic or a book from your device. Files stay on this device; progress, bookmarks and highlights sync across your devices.'],
   formats: ['HQ: CBZ, ZIP, PDF ou imagens · Livros: EPUB, PDF ou TXT', 'Comics: CBZ, ZIP, PDF or images · Books: EPUB, PDF or TXT'],
   noResults: ['Nada encontrado', 'No results'], nothingHere: ['Nada nesta seção ainda', 'Nothing in this section yet'],
+  readOrder: ['Ordem de leitura', 'Reading order'],
+  readOrderSub: ['A ordem certa para ler {s}, juntando os volumes e os livros do mesmo universo.', 'The right order to read {s}, with the volumes and the books of the same universe together.'],
+  readOrderN: ['{n}º na ordem de leitura', '#{n} in reading order'],
+  readOrderAny: ['Fora da ordem: leia quando quiser', 'Outside the order: read any time'],
+  readNext: ['Próximo', 'Up next'],
   dbLost: ['Não consegui abrir a estante guardada neste aparelho. Seus livros continuam aqui: feche o app por completo e abra de novo.', 'Could not open the shelf saved on this device. Your books are still here: fully close the app and open it again.'],
   dbRetry: ['Abrir de novo', 'Open again'],
   memOnly: ['Este aparelho está sem espaço para guardar o que entrou agora. Isso fica só enquanto o app estiver aberto.', 'This device has no room to save what was just added. It only stays while the app is open.'],
@@ -2124,7 +2141,8 @@ const Lib = {
       if (!inF.length) this.series = null;
       else {
         chips.append(el('button', { class: 'chip on', onclick: () => this.closeFolder() }, icon('back'), t('shelfBack')),
-          el('div', { class: 'fhead' }, el('b', { text: serName(this.series) }), el('span', { text: volCount(inF) })));
+          el('div', { class: 'fhead' }, el('b', { text: serName(this.series) }), el('span', { text: volCount(inF) })),
+          inF.some(b => b.rord) ? el('button', { class: 'chip rord-chip', onclick: () => this.readOrder(this.series) }, icon('list'), t('readOrder')) : null);
         hero.replaceChildren();
       }
     }
@@ -2268,8 +2286,33 @@ const Lib = {
     return el('div', { class: 'card' }, cover,
       el('div', { class: 'crow' },
         el('div', { class: 'ctext' }, el('div', { class: 'ctitle', text: this.series && b.series && b.snum ? volTitle(b) : bTitle(b) }),
-          el('div', { class: 'cmeta', text: this.series && b.series && b.snum ? [t('volumeN', { n: b.snum }), this.pctLabel(b)].filter(Boolean).join(' · ') : [b.author, this.pctLabel(b)].filter(Boolean).join(' · ') })),
+          el('div', { class: 'cmeta', text: this.series && b.series && b.snum ? [t('volumeN', { n: b.snum }), this.pctLabel(b)].filter(Boolean).join(' · ') : this.series && b.sextra && b.rord ? [t('readOrderN', { n: b.rord }), this.pctLabel(b)].filter(Boolean).join(' · ') : [b.author, this.pctLabel(b)].filter(Boolean).join(' · ') })),
         el('button', { class: 'icon more', 'aria-label': t('options'), onclick: () => this.menu(b) }, icon('more'))));
+  },
+  // the right order to read a series: numbered volumes and books of the same universe together, from obras.json "ordem"
+  readOrder(series) {
+    const bs = this.unique().filter(b => b.series === series);
+    const pos = b => b.rord || (!b.sextra && b.snum) || 0;
+    const inOrder = bs.filter(pos).sort((a, b) => pos(a) - pos(b) || (a.sextra ? 1 : 0) - (b.sextra ? 1 : 0));
+    const rest = bs.filter(b => !pos(b)).sort((a, b) => sOrd(a) - sOrd(b) || natCmp(bTitle(a), bTitle(b)));
+    const next = inOrder.find(b => !b.finished);
+    const s = Sheets.open({
+      title: t('readOrder'), body: body => {
+        body.append(el('p', { class: 'muted ro-sub', text: t('readOrderSub', { s: serName(series) }) }));
+        const L = el('div', { class: 'list ro-list' });
+        const row = (b, n) => {
+          const th = recCover(b) instanceof Blob ? el('img', { src: URL.createObjectURL(recCover(b)), alt: '' }) : el('span', { text: (bTitle(b) || '?').slice(0, 1) });
+          const sub = [b.sextra ? t('sameUniverse') : (b.snum ? t('volumeN', { n: b.snum }) : ''), b.finished ? t('finished') : this.pctLabel(b)].filter(Boolean).join(' · ');
+          L.append(el('button', { class: 'li ro-li' + (b === next ? ' cur' : '') + (b.finished ? ' read' : ''), onclick: () => { Sheets.close(s); this.open(b.id); } },
+            el('span', { class: 'ro-n', text: n ? String(n) : '·' }), el('span', { class: 'ro-th' }, th),
+            el('div', { class: 'lt' }, bTitle(b), el('small', { text: sub })),
+            b.finished ? icon('check') : (b === next ? el('span', { class: 'ro-next', text: t('readNext') }) : null)));
+        };
+        inOrder.forEach((b, i) => row(b, i + 1));
+        if (rest.length) { L.append(el('div', { class: 'ro-h', text: t('readOrderAny') })); rest.forEach(b => row(b, 0)); }
+        body.append(L);
+      }
+    });
   },
   menu(b) {
     const s = Sheets.open({
@@ -2403,7 +2446,8 @@ function volTitle(b) {
   const sn = [serName(b.series), b.series].find(n => n && x.toLowerCase().startsWith(n.toLowerCase()));
   if (sn) x = x.slice(sn.length).replace(/^[\s:,–—-]*(and the|and|e o|e a|e|the|o|a)\s+/i, '').trim();
   x = x.replace(/^[\s:,–—-]+/, '');
-  return x ? x.charAt(0).toUpperCase() + x.slice(1) : t('volumeN', { n: b.snum });
+  // a book named just like its series (Duna in the Duna folder) keeps its own name
+  return x ? x.charAt(0).toUpperCase() + x.slice(1) : (bTitle(b) || t('volumeN', { n: b.snum }));
 }
 
 function seriesKey(x) { return (x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim(); }
@@ -6553,6 +6597,8 @@ const Family = {
       // extra: same universe, outside the numbered series (shown at the bottom of the folder, "Do mesmo universo")
       if (x.series && (b.series !== x.series || b.snum !== x.num || !!b.sextra !== !!x.extra)) { b.series = x.series; b.snum = x.extra ? undefined : x.num; b.sextra = !!x.extra; dirty = true; }
       if (x.extra && (b.xnum || null) !== (x.num || null)) { b.xnum = x.num || null; dirty = true; }
+      // ordem: the place of this book in the series' reading order (also for books of the same universe)
+      if ((b.rord || null) !== (x.ordem || null)) { b.rord = x.ordem || null; dirty = true; }
       if (x.v && b.fv !== x.v) { b.fv = x.v; dirty = true; }
       if (Array.isArray(x.ins) && JSON.stringify(b.ins || []) !== JSON.stringify(x.ins)) { b.ins = x.ins.slice(); dirty = true; }
       if (x.kind && b.kind !== x.kind) { b.kind = x.kind; b.pos = null; dirty = true; }

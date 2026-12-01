@@ -125,7 +125,8 @@ const Lib = {
       if (!inF.length) this.series = null;
       else {
         chips.append(el('button', { class: 'chip on', onclick: () => this.closeFolder() }, icon('back'), t('shelfBack')),
-          el('div', { class: 'fhead' }, el('b', { text: serName(this.series) }), el('span', { text: volCount(inF) })));
+          el('div', { class: 'fhead' }, el('b', { text: serName(this.series) }), el('span', { text: volCount(inF) })),
+          inF.some(b => b.rord) ? el('button', { class: 'chip rord-chip', onclick: () => this.readOrder(this.series) }, icon('list'), t('readOrder')) : null);
         hero.replaceChildren();
       }
     }
@@ -269,8 +270,33 @@ const Lib = {
     return el('div', { class: 'card' }, cover,
       el('div', { class: 'crow' },
         el('div', { class: 'ctext' }, el('div', { class: 'ctitle', text: this.series && b.series && b.snum ? volTitle(b) : bTitle(b) }),
-          el('div', { class: 'cmeta', text: this.series && b.series && b.snum ? [t('volumeN', { n: b.snum }), this.pctLabel(b)].filter(Boolean).join(' · ') : [b.author, this.pctLabel(b)].filter(Boolean).join(' · ') })),
+          el('div', { class: 'cmeta', text: this.series && b.series && b.snum ? [t('volumeN', { n: b.snum }), this.pctLabel(b)].filter(Boolean).join(' · ') : this.series && b.sextra && b.rord ? [t('readOrderN', { n: b.rord }), this.pctLabel(b)].filter(Boolean).join(' · ') : [b.author, this.pctLabel(b)].filter(Boolean).join(' · ') })),
         el('button', { class: 'icon more', 'aria-label': t('options'), onclick: () => this.menu(b) }, icon('more'))));
+  },
+  // the right order to read a series: numbered volumes and books of the same universe together, from obras.json "ordem"
+  readOrder(series) {
+    const bs = this.unique().filter(b => b.series === series);
+    const pos = b => b.rord || (!b.sextra && b.snum) || 0;
+    const inOrder = bs.filter(pos).sort((a, b) => pos(a) - pos(b) || (a.sextra ? 1 : 0) - (b.sextra ? 1 : 0));
+    const rest = bs.filter(b => !pos(b)).sort((a, b) => sOrd(a) - sOrd(b) || natCmp(bTitle(a), bTitle(b)));
+    const next = inOrder.find(b => !b.finished);
+    const s = Sheets.open({
+      title: t('readOrder'), body: body => {
+        body.append(el('p', { class: 'muted ro-sub', text: t('readOrderSub', { s: serName(series) }) }));
+        const L = el('div', { class: 'list ro-list' });
+        const row = (b, n) => {
+          const th = recCover(b) instanceof Blob ? el('img', { src: URL.createObjectURL(recCover(b)), alt: '' }) : el('span', { text: (bTitle(b) || '?').slice(0, 1) });
+          const sub = [b.sextra ? t('sameUniverse') : (b.snum ? t('volumeN', { n: b.snum }) : ''), b.finished ? t('finished') : this.pctLabel(b)].filter(Boolean).join(' · ');
+          L.append(el('button', { class: 'li ro-li' + (b === next ? ' cur' : '') + (b.finished ? ' read' : ''), onclick: () => { Sheets.close(s); this.open(b.id); } },
+            el('span', { class: 'ro-n', text: n ? String(n) : '·' }), el('span', { class: 'ro-th' }, th),
+            el('div', { class: 'lt' }, bTitle(b), el('small', { text: sub })),
+            b.finished ? icon('check') : (b === next ? el('span', { class: 'ro-next', text: t('readNext') }) : null)));
+        };
+        inOrder.forEach((b, i) => row(b, i + 1));
+        if (rest.length) { L.append(el('div', { class: 'ro-h', text: t('readOrderAny') })); rest.forEach(b => row(b, 0)); }
+        body.append(L);
+      }
+    });
   },
   menu(b) {
     const s = Sheets.open({
@@ -404,7 +430,8 @@ function volTitle(b) {
   const sn = [serName(b.series), b.series].find(n => n && x.toLowerCase().startsWith(n.toLowerCase()));
   if (sn) x = x.slice(sn.length).replace(/^[\s:,–—-]*(and the|and|e o|e a|e|the|o|a)\s+/i, '').trim();
   x = x.replace(/^[\s:,–—-]+/, '');
-  return x ? x.charAt(0).toUpperCase() + x.slice(1) : t('volumeN', { n: b.snum });
+  // a book named just like its series (Duna in the Duna folder) keeps its own name
+  return x ? x.charAt(0).toUpperCase() + x.slice(1) : (bTitle(b) || t('volumeN', { n: b.snum }));
 }
 
 function seriesKey(x) { return (x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim(); }
