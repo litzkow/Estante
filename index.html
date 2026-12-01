@@ -6326,15 +6326,17 @@ const NeuralPlayer = {
     const head = segs[0] && TTS.isHeadSeg(segs[0].t);
     segs.forEach((s, i) => {
       if (startAt > 0 && i === startAt) { cur = null; from = chunks.length; }
-      const short = chunks.length <= (head ? 2 : 1) || (from >= 0 && chunks.length <= from + 1);
-      const lim = !gem ? 220 : short ? 450 : 2000; // AI passages of about 2 minutes: fewer requests (Google limits them per minute), not so long that the voice drifts
+      // AI voice: the first passages grow little by little (≈30 s, 1 min, 1 min 50 s, then 2 min 20 s of audio), so each next one is
+      // ready before the one playing ends (making one takes about a quarter of its length); then long passages, fewer requests
+      const base = from >= 0 ? from : (head ? 1 : 0), n = chunks.length - 1 - base; // index (from the start point) of the passage being filled
+      const lim = !gem ? 220 : n <= 0 ? 450 : n === 1 ? 900 : n === 2 ? 1600 : 2000;
       if (cur && !(head && cur.first === 0) && cur.lang === s.lang && cur.t.length + s.t.length < lim && s.s - cur.e < 4) { cur.t += ' ' + s.t; cur.e = s.e; cur.last = i; }
       else { cur = { s: s.s, e: s.e, t: s.t, first: i, last: i, lang: s.lang }; chunks.push(cur); }
     });
     return chunks;
   },
   // the passages of a chapter, once decided, are kept: coming back later finds the same passages (already made, nothing to pay or wait)
-  layKey(ch, n) { return Book.rec ? 'lay:' + AudioBook.key(Book.rec) + '|' + ch + '|' + n : ''; },
+  layKey(ch, n) { return Book.rec ? 'lay2:' + AudioBook.key(Book.rec) + '|' + ch + '|' + n : ''; },
   saveLay(ch, segs, chunks) { try { localStorage.setItem(this.layKey(ch, segs.length), JSON.stringify(chunks.map(c => [c.first, c.last]))); } catch (e) { } },
   fromLay(ch, segs) {
     let lay = null; try { lay = JSON.parse(localStorage.getItem(this.layKey(ch, segs.length)) || 'null'); } catch (e) { }
