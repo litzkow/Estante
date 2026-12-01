@@ -1054,6 +1054,7 @@ const STR = {
   abNet: ['Não deu para tocar o audiolivro. Confira a internet e tente de novo.', "Couldn't play the audiobook. Check the internet and try again."],
   vozNatural: ['mais natural', 'most natural'], vozFast: ['rápida', 'fast'], vozWarm: ['Abrindo a voz… (só na primeira vez)', 'Opening the voice… (first time only)'],
   vozHave: ['no celular ✓', 'on this phone ✓'], vozGet: ['baixa uma vez (~{n} MB)', 'downloads once (~{n} MB)'], vozRetry: ['Tentar de novo', 'Try again'],
+  gemNet: ['Sem internet para a voz. Confira a conexão e toque em Tentar de novo.', 'No internet for the voice. Check the connection and tap Try again.'],
   vozNet: ['Não deu para baixar a voz. Confira a internet (o Wi-Fi é melhor, são cerca de 100 MB, só na primeira vez).', "Couldn't download the voice. Check the internet (Wi-Fi is best, about 100 MB, first time only)."],
   vozSlow: ['A voz demorou demais para responder. Feche outros apps e tente de novo.', 'The voice took too long to respond. Close other apps and try again.'],
   vozCrash: ['A voz parou de funcionar. Tente de novo.', 'The voice stopped working. Try again.'],
@@ -5370,8 +5371,14 @@ const TTS = {
     return vs.find(v => v.voiceURI === want) || vs[0] || null;
   },
   // split the chapter into readable pieces (paragraphs, then sentences, max ~220 chars)
-  build() {
-    const root = Book.flow.firstElementChild; this.segs = []; if (!root) return;
+  // the same pieces for a chapter that is not on screen yet (to prepare its audio ahead)
+  segsFor(root, txt) {
+    const keep = [this.segs, this._txt]; this._txt = txt;
+    try { this.build(root, txt); return this.segs; } finally { this.segs = keep[0]; this._txt = keep[1]; }
+  },
+  build(root0, txt0) {
+    const root = root0 || Book.flow.firstElementChild; this.segs = []; if (!root) return;
+    if (!root0) this._txt = null;
     const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let n, pos = 0, cur = null;
     const BLK = 'p,h1,h2,h3,h4,h5,h6,li,blockquote,td,th,pre,figcaption,dt,dd,div,section,header,hgroup';
     const blocks = [];
@@ -5381,7 +5388,7 @@ const TTS = {
       if (!cur || cur.b !== b) { cur = { b, s: pos, e: pos + len }; blocks.push(cur); } else cur.e = pos + len;
       pos += len;
     }
-    const txt = Book.rootText, def = this.lang(), tr = Book.rec && typeof Trans !== 'undefined' ? Trans.mode(Book.rec) : 'orig';
+    const txt = txt0 != null ? txt0 : Book.rootText, def = this.lang(), tr = Book.rec && typeof Trans !== 'undefined' ? Trans.mode(Book.rec) : 'orig';
     let bi = 0;
     for (const bl of blocks) {
       const t0 = txt.slice(bl.s, bl.e); if (!t0.trim()) continue;
@@ -5402,7 +5409,7 @@ const TTS = {
       }
     }
   },
-  push(s, e) { const t = Book.rootText.slice(s, e); if (/[\p{L}\p{N}]/u.test(t)) this.segs.push({ s, e, t: t.replace(/\s+/g, ' ').trim(), lang: this.curLang || this.lang(), blk: this.curBlk, h: this.curHead }); },
+  push(s, e) { const t = (this._txt != null ? this._txt : Book.rootText).slice(s, e); if (/[\p{L}\p{N}]/u.test(t)) this.segs.push({ s, e, t: t.replace(/\s+/g, ' ').trim(), lang: this.curLang || this.lang(), blk: this.curBlk, h: this.curHead }); },
   range(s, e) {
     const root = Book.flow.firstElementChild; if (!root) return null;
     const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let n, pos = 0; const r = document.createRange(); let started = false;
@@ -5538,6 +5545,13 @@ const TTS = {
   async sayLocal(text) {
     if (!('speechSynthesis' in window)) return;
     await new Promise(res => { try { const u = new SpeechSynthesisUtterance(text); u.lang = this.lang() === 'en' ? 'en-US' : 'pt-BR'; u.rate = S.ttsRate || 1; u.onend = u.onerror = () => res(); speechSynthesis.speak(u); setTimeout(res, 9000); } catch (e) { res(); } });
+  },
+  // the chapter announcement made ahead, so the turn to the next chapter never waits
+  async annPrep(text) {
+    if (!text || S.ttsAnnounce === false || Voices.engine() !== 'gemini' || !S.gemKey) return;
+    const key = 'ann:gemini:' + GemTTS.voiceNow() + ':' + text;
+    if (await DB.get('kv', key).catch(() => null)) return;
+    const blob = await GemTTS.synth(text, GemTTS.voiceNow(), this.lang()); if (blob) await DB.put('kv', key, blob).catch(() => { });
   },
   async announce(text) {
     if (!text || S.ttsAnnounce === false) return;
@@ -6276,17 +6290,55 @@ const NeuralPlayer = {
   },
   // passages of whole sentences, up to ~220 characters, never mixing languages (the voice model reads short input fully)
   build() {
-    this.chunks = []; let cur = null;
-    const gem = Voices.engine() === 'gemini';
-    // the chapter title (first line) is a passage of its own, so the spoken announcement can replace it
-    const head = TTS.segs[0] && TTS.isHeadSeg(TTS.segs[0].t);
-    TTS.segs.forEach((s, i) => {
-      const lim = !gem ? 220 : this.chunks.length <= (head ? 2 : 1) ? 450 : 1200; // AI passages of about a minute: very long ones drift into another voice and glitch
-      if (cur && !(head && cur.first === 0) && cur.lang === s.lang && cur.t.length + s.t.length < lim && s.s - cur.e < 4) { cur.t += ' ' + s.t; cur.e = s.e; cur.last = i; }
-      else { cur = { s: s.s, e: s.e, t: s.t, first: i, last: i, lang: s.lang }; this.chunks.push(cur); }
-    });
+    this.chunks = this.chunkify(TTS.segs);
     this.ahead.clear(); for (const u of this.urls) URL.revokeObjectURL(u); this.urls = [];
     if (this.long) { URL.revokeObjectURL(this.long.url); this.long = null; if (this.audio) this.audio.ontimeupdate = null; }
+  },
+  chunkify(segs) {
+    const chunks = []; let cur = null;
+    const gem = Voices.engine() === 'gemini';
+    // the chapter title (first line) is a passage of its own, so the spoken announcement can replace it
+    const head = segs[0] && TTS.isHeadSeg(segs[0].t);
+    segs.forEach((s, i) => {
+      const lim = !gem ? 220 : chunks.length <= (head ? 2 : 1) ? 450 : 2000; // AI passages of about 2 minutes: fewer requests (Google limits them per minute), not so long that the voice drifts
+      if (cur && !(head && cur.first === 0) && cur.lang === s.lang && cur.t.length + s.t.length < lim && s.s - cur.e < 4) { cur.t += ' ' + s.t; cur.e = s.e; cur.last = i; }
+      else { cur = { s: s.s, e: s.e, t: s.t, first: i, last: i, lang: s.lang }; chunks.push(cur); }
+    });
+    return chunks;
+  },
+  // AI voice: the whole chapter is made ahead while you listen, and then the next chapter (its translation first, if needed),
+  // so the narration never has to wait for Google in the middle of the story
+  async fillAll(tok) {
+    if (this.filling) return; this.filling = true;
+    const rec = Book.rec, ch = Book.ch;
+    try {
+      for (let j = this.k + 1; j < this.chunks.length; j++) {
+        if (tok !== this.token && !TTS.playing) return;
+        if (Book.rec !== rec || Book.ch !== ch) return;
+        try { await this.get(j, this.voice, this.lang); } catch (e) { console.warn('voz adiantada', e); return; }
+      }
+      await TTS.annPrep(TTS.annText(ch, 'end')).catch(() => { });
+      await this.prepChapter(rec, ch + 1);
+    } finally { this.filling = false; }
+  },
+  async prepChapter(rec, ch) {
+    if (!Book.data || ch >= Book.data.count || Book.rec !== rec) return;
+    const done = 'chprep:' + AudioBook.key(rec) + '|' + ch + '|' + (this.voice || '') + '|' + GemTTS.voiceNow(); if (this.prepped && this.prepped.has(done)) return;
+    if (Trans.mode(rec) !== 'orig') { Trans.ahead(rec, ch); const pend = Trans.pending.get(Trans.key(rec, ch)); if (pend) await pend; }
+    if (Book.rec !== rec) return;
+    let node = await Book.data.chapter(ch); node = await Trans.apply(node, ch, rec);
+    const segs = TTS.segsFor(node, node.textContent || ''), chunks = this.chunkify(segs);
+    // cached under the same voice id the player uses (usually g:auto), made with the voice this chapter gets (two narrators: by its first line)
+    const voice = this.voice || 'g:auto', speak = voice === 'g:auto' ? 'g:' + GemTTS.voiceNow(el('div', {}, node)) : voice;
+    await TTS.annPrep(TTS.annText(ch, 'start')).catch(() => { });
+    for (const c of chunks) {
+      if (Book.rec !== rec || !TTS.open) return;
+      const lang = c.lang || TTS.lang(), k = this.key(c, voice);
+      if (await DB.get('kv', k).catch(() => null)) continue;
+      const b = await Voices.synth(c.t, speak, lang, null);
+      await DB.put('kv', k, b).catch(() => { }); GemTTS.remember(k, b.size);
+    }
+    (this.prepped = this.prepped || new Set()).add(done);
   },
   // the voice for a passage: the listener's choice for that language
   async voiceFor(lang) {
@@ -6374,7 +6426,9 @@ const NeuralPlayer = {
     this.posAt = 0; a.ontimeupdate = () => this.liveTick(c);
     this.meta();
     // generate the next passages while this one plays (one at a time: the phone does the work)
-    for (let j = 1; j <= 6; j++) { if (this.k + j < this.chunks.length) { try { await this.get(this.k + j, this.voice, this.lang); } catch (e) { break; } } if (tok !== this.token) return; }
+    if (Voices.engine() === 'gemini') { this.fillAll(tok); return; }
+    const ahead = 6;
+    for (let j = 1; j <= ahead; j++) { if (this.k + j < this.chunks.length) { try { await this.get(this.k + j, this.voice, this.lang); } catch (e) { break; } } if (tok !== this.token) return; }
   },
   // whole chapter prepared ahead: one long audio file plays to the end even with the screen locked
   async prepare(onProgress) {
@@ -7350,8 +7404,8 @@ const GemTTS = {
   },
   money(x) { return '$' + (x < 1 ? x.toFixed(2) : x.toFixed(2)).replace('.', ','); },
   // whose chapter is it? The first line of the chapter when it is just a name (HANNAH, Garrett…)
-  pov() {
-    const fl = Book.flow, txt = fl ? [...fl.querySelectorAll('h1,h2,h3,h4,h5,p')].slice(0, 5).map(x => (x.textContent || '').trim()).filter(Boolean) : [];
+  pov(fl0) {
+    const fl = fl0 || Book.flow, txt = fl ? [...fl.querySelectorAll('h1,h2,h3,h4,h5,p')].slice(0, 5).map(x => (x.textContent || '').trim()).filter(Boolean) : [];
     const r = Book.rec || {}, skip = [r.title, r.series, r.seriesT && r.seriesT.pt, r.seriesT && r.seriesT.en, r.titles && r.titles.pt, r.titles && r.titles.en].filter(Boolean).map(x => String(x).toLowerCase());
     for (const l of txt.slice(0, 4)) {
       if (skip.includes(l.toLowerCase())) continue; // the book's own name (DUNA) is not a narrator
@@ -7370,13 +7424,13 @@ const GemTTS = {
   // each book or series can have its own narration (e.g. a romance told only by a female voice)
   bookKey() { const r = Book.rec || {}; return r.series || r.work || r.id || ''; },
   bookPick() { return (S.gemBook || {})[this.bookKey()] || 'default'; },
-  voiceNow() {
+  voiceNow(fl) {
     const bp = this.bookPick();
-    if (bp === 'dualF' || bp === 'dual') { const g = this.gender(this.pov()); return g === 'f' ? (S.gemF || 'Sulafat') : (S.gemM || 'Charon'); }
+    if (bp === 'dualF' || bp === 'dual') { const g = this.gender(this.pov(fl)); return g === 'f' ? (S.gemF || 'Sulafat') : (S.gemM || 'Charon'); }
     if (bp === 'f') return S.gemF || 'Sulafat';
     if (bp === 'm') return S.gemM || 'Charon';
     if (!S.gemDual) return S.gemVoice || 'Charon';
-    const g = this.gender(this.pov());
+    const g = this.gender(this.pov(fl));
     return g === 'f' ? (S.gemF || 'Sulafat') : (S.gemM || 'Charon');
   },
   style(lang) {
@@ -7394,9 +7448,9 @@ const GemTTS = {
       generationConfig: Object.assign({ responseModalities: ['AUDIO'] }, this.plain ? {} : { temperature: 0.7, seed: 1009 + voice.length }, { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } }),
     });
     // every passage is checked before it plays: long silences are shortened (the voice sometimes "freezes" while the clock runs),
-    // and a passage much shorter or longer than its text (the voice skipped sentences or rambled) is asked for again, up to twice
+    // and a passage much shorter or longer than its text (the voice skipped sentences or rambled) is asked for again, once
     let f = null, rate = 24000, j = null, usd = 0, best = null;
-    for (let tries = 0; tries < 3; tries++) {
+    for (let tries = 0; tries < 2; tries++) {
       const r1 = await this.ask(body, text);
       j = r1.j; usd += r1.usd;
       const g = this.squeeze(r1.f, r1.rate), dur = g.length / r1.rate, ratio = text.length < 80 ? 1 : dur / (text.length / 14);
@@ -7418,14 +7472,24 @@ const GemTTS = {
   },
   async ask(body, text) {
     let j = null;
-    for (let k = 0; k < 4; k++) {
-      const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + this.MODEL + ':generateContent', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': S.gemKey }, body });
+    // too many requests in a minute (429) is normal for this voice: wait and try again (up to ~1.5 min) instead of stopping the book.
+    // Only Google's daily limit stops it.
+    const waits = [5, 10, 15, 25, 35];
+    for (let k = 0; k <= waits.length; k++) {
+      let r;
+      try { r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + this.MODEL + ':generateContent', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': S.gemKey }, body }); }
+      catch (e) { if (k < waits.length) { await sleep(waits[k] * 1000); continue; } throw new Error(t('gemNet')); }
       if (r.ok) { j = await r.json(); break; }
+      if (r.status === 429) {
+        const msg = await r.text().catch(() => '');
+        if (/PerDay|per day|daily/i.test(msg) || k >= waits.length) throw new Error(t('gemDayLimit'));
+        await sleep(waits[k] * 1000); continue;
+      }
+      if (r.status >= 500 && k < waits.length) { await sleep(waits[k] * 1000); continue; }
       if (r.status === 400 && !this.plain) { this.plain = true; const o = JSON.parse(body); delete o.generationConfig.temperature; delete o.generationConfig.seed; body = JSON.stringify(o); k--; continue; }
       if (r.status === 400 || r.status === 401 || r.status === 403) throw new Error(t('gemBadKey'));
       if (r.status === 402) throw new Error(t('gemNoCredit'));
-      if ((r.status === 429 || r.status >= 500) && k < 3) { await sleep(4000 * (k + 1)); continue; }
-      throw new Error(r.status === 429 ? t('gemDayLimit') : 'Gemini: ' + r.status);
+      throw new Error('Gemini: ' + r.status);
     }
     const part = ((((j.candidates || [])[0] || {}).content || {}).parts || []).find(p => p.inlineData);
     if (!part) throw new Error(t('gemEmpty'));

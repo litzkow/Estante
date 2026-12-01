@@ -14,6 +14,7 @@ const STR = {
   abNet: ['Não deu para tocar o audiolivro. Confira a internet e tente de novo.', "Couldn't play the audiobook. Check the internet and try again."],
   vozNatural: ['mais natural', 'most natural'], vozFast: ['rápida', 'fast'], vozWarm: ['Abrindo a voz… (só na primeira vez)', 'Opening the voice… (first time only)'],
   vozHave: ['no celular ✓', 'on this phone ✓'], vozGet: ['baixa uma vez (~{n} MB)', 'downloads once (~{n} MB)'], vozRetry: ['Tentar de novo', 'Try again'],
+  gemNet: ['Sem internet para a voz. Confira a conexão e toque em Tentar de novo.', 'No internet for the voice. Check the connection and tap Try again.'],
   vozNet: ['Não deu para baixar a voz. Confira a internet (o Wi-Fi é melhor, são cerca de 100 MB, só na primeira vez).', "Couldn't download the voice. Check the internet (Wi-Fi is best, about 100 MB, first time only)."],
   vozSlow: ['A voz demorou demais para responder. Feche outros apps e tente de novo.', 'The voice took too long to respond. Close other apps and try again.'],
   vozCrash: ['A voz parou de funcionar. Tente de novo.', 'The voice stopped working. Try again.'],

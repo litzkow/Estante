@@ -103,17 +103,55 @@ const NeuralPlayer = {
   },
   // passages of whole sentences, up to ~220 characters, never mixing languages (the voice model reads short input fully)
   build() {
-    this.chunks = []; let cur = null;
-    const gem = Voices.engine() === 'gemini';
-    // the chapter title (first line) is a passage of its own, so the spoken announcement can replace it
-    const head = TTS.segs[0] && TTS.isHeadSeg(TTS.segs[0].t);
-    TTS.segs.forEach((s, i) => {
-      const lim = !gem ? 220 : this.chunks.length <= (head ? 2 : 1) ? 450 : 1200; // AI passages of about a minute: very long ones drift into another voice and glitch
-      if (cur && !(head && cur.first === 0) && cur.lang === s.lang && cur.t.length + s.t.length < lim && s.s - cur.e < 4) { cur.t += ' ' + s.t; cur.e = s.e; cur.last = i; }
-      else { cur = { s: s.s, e: s.e, t: s.t, first: i, last: i, lang: s.lang }; this.chunks.push(cur); }
-    });
+    this.chunks = this.chunkify(TTS.segs);
     this.ahead.clear(); for (const u of this.urls) URL.revokeObjectURL(u); this.urls = [];
     if (this.long) { URL.revokeObjectURL(this.long.url); this.long = null; if (this.audio) this.audio.ontimeupdate = null; }
+  },
+  chunkify(segs) {
+    const chunks = []; let cur = null;
+    const gem = Voices.engine() === 'gemini';
+    // the chapter title (first line) is a passage of its own, so the spoken announcement can replace it
+    const head = segs[0] && TTS.isHeadSeg(segs[0].t);
+    segs.forEach((s, i) => {
+      const lim = !gem ? 220 : chunks.length <= (head ? 2 : 1) ? 450 : 2000; // AI passages of about 2 minutes: fewer requests (Google limits them per minute), not so long that the voice drifts
+      if (cur && !(head && cur.first === 0) && cur.lang === s.lang && cur.t.length + s.t.length < lim && s.s - cur.e < 4) { cur.t += ' ' + s.t; cur.e = s.e; cur.last = i; }
+      else { cur = { s: s.s, e: s.e, t: s.t, first: i, last: i, lang: s.lang }; chunks.push(cur); }
+    });
+    return chunks;
+  },
+  // AI voice: the whole chapter is made ahead while you listen, and then the next chapter (its translation first, if needed),
+  // so the narration never has to wait for Google in the middle of the story
+  async fillAll(tok) {
+    if (this.filling) return; this.filling = true;
+    const rec = Book.rec, ch = Book.ch;
+    try {
+      for (let j = this.k + 1; j < this.chunks.length; j++) {
+        if (tok !== this.token && !TTS.playing) return;
+        if (Book.rec !== rec || Book.ch !== ch) return;
+        try { await this.get(j, this.voice, this.lang); } catch (e) { console.warn('voz adiantada', e); return; }
+      }
+      await TTS.annPrep(TTS.annText(ch, 'end')).catch(() => { });
+      await this.prepChapter(rec, ch + 1);
+    } finally { this.filling = false; }
+  },
+  async prepChapter(rec, ch) {
+    if (!Book.data || ch >= Book.data.count || Book.rec !== rec) return;
+    const done = 'chprep:' + AudioBook.key(rec) + '|' + ch + '|' + (this.voice || '') + '|' + GemTTS.voiceNow(); if (this.prepped && this.prepped.has(done)) return;
+    if (Trans.mode(rec) !== 'orig') { Trans.ahead(rec, ch); const pend = Trans.pending.get(Trans.key(rec, ch)); if (pend) await pend; }
+    if (Book.rec !== rec) return;
+    let node = await Book.data.chapter(ch); node = await Trans.apply(node, ch, rec);
+    const segs = TTS.segsFor(node, node.textContent || ''), chunks = this.chunkify(segs);
+    // cached under the same voice id the player uses (usually g:auto), made with the voice this chapter gets (two narrators: by its first line)
+    const voice = this.voice || 'g:auto', speak = voice === 'g:auto' ? 'g:' + GemTTS.voiceNow(el('div', {}, node)) : voice;
+    await TTS.annPrep(TTS.annText(ch, 'start')).catch(() => { });
+    for (const c of chunks) {
+      if (Book.rec !== rec || !TTS.open) return;
+      const lang = c.lang || TTS.lang(), k = this.key(c, voice);
+      if (await DB.get('kv', k).catch(() => null)) continue;
+      const b = await Voices.synth(c.t, speak, lang, null);
+      await DB.put('kv', k, b).catch(() => { }); GemTTS.remember(k, b.size);
+    }
+    (this.prepped = this.prepped || new Set()).add(done);
   },
   // the voice for a passage: the listener's choice for that language
   async voiceFor(lang) {
@@ -201,7 +239,9 @@ const NeuralPlayer = {
     this.posAt = 0; a.ontimeupdate = () => this.liveTick(c);
     this.meta();
     // generate the next passages while this one plays (one at a time: the phone does the work)
-    for (let j = 1; j <= 6; j++) { if (this.k + j < this.chunks.length) { try { await this.get(this.k + j, this.voice, this.lang); } catch (e) { break; } } if (tok !== this.token) return; }
+    if (Voices.engine() === 'gemini') { this.fillAll(tok); return; }
+    const ahead = 6;
+    for (let j = 1; j <= ahead; j++) { if (this.k + j < this.chunks.length) { try { await this.get(this.k + j, this.voice, this.lang); } catch (e) { break; } } if (tok !== this.token) return; }
   },
   // whole chapter prepared ahead: one long audio file plays to the end even with the screen locked
   async prepare(onProgress) {

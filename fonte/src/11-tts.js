@@ -27,8 +27,14 @@ const TTS = {
     return vs.find(v => v.voiceURI === want) || vs[0] || null;
   },
   // split the chapter into readable pieces (paragraphs, then sentences, max ~220 chars)
-  build() {
-    const root = Book.flow.firstElementChild; this.segs = []; if (!root) return;
+  // the same pieces for a chapter that is not on screen yet (to prepare its audio ahead)
+  segsFor(root, txt) {
+    const keep = [this.segs, this._txt]; this._txt = txt;
+    try { this.build(root, txt); return this.segs; } finally { this.segs = keep[0]; this._txt = keep[1]; }
+  },
+  build(root0, txt0) {
+    const root = root0 || Book.flow.firstElementChild; this.segs = []; if (!root) return;
+    if (!root0) this._txt = null;
     const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let n, pos = 0, cur = null;
     const BLK = 'p,h1,h2,h3,h4,h5,h6,li,blockquote,td,th,pre,figcaption,dt,dd,div,section,header,hgroup';
     const blocks = [];
@@ -38,7 +44,7 @@ const TTS = {
       if (!cur || cur.b !== b) { cur = { b, s: pos, e: pos + len }; blocks.push(cur); } else cur.e = pos + len;
       pos += len;
     }
-    const txt = Book.rootText, def = this.lang(), tr = Book.rec && typeof Trans !== 'undefined' ? Trans.mode(Book.rec) : 'orig';
+    const txt = txt0 != null ? txt0 : Book.rootText, def = this.lang(), tr = Book.rec && typeof Trans !== 'undefined' ? Trans.mode(Book.rec) : 'orig';
     let bi = 0;
     for (const bl of blocks) {
       const t0 = txt.slice(bl.s, bl.e); if (!t0.trim()) continue;
@@ -59,7 +65,7 @@ const TTS = {
       }
     }
   },
-  push(s, e) { const t = Book.rootText.slice(s, e); if (/[\p{L}\p{N}]/u.test(t)) this.segs.push({ s, e, t: t.replace(/\s+/g, ' ').trim(), lang: this.curLang || this.lang(), blk: this.curBlk, h: this.curHead }); },
+  push(s, e) { const t = (this._txt != null ? this._txt : Book.rootText).slice(s, e); if (/[\p{L}\p{N}]/u.test(t)) this.segs.push({ s, e, t: t.replace(/\s+/g, ' ').trim(), lang: this.curLang || this.lang(), blk: this.curBlk, h: this.curHead }); },
   range(s, e) {
     const root = Book.flow.firstElementChild; if (!root) return null;
     const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let n, pos = 0; const r = document.createRange(); let started = false;
@@ -195,6 +201,13 @@ const TTS = {
   async sayLocal(text) {
     if (!('speechSynthesis' in window)) return;
     await new Promise(res => { try { const u = new SpeechSynthesisUtterance(text); u.lang = this.lang() === 'en' ? 'en-US' : 'pt-BR'; u.rate = S.ttsRate || 1; u.onend = u.onerror = () => res(); speechSynthesis.speak(u); setTimeout(res, 9000); } catch (e) { res(); } });
+  },
+  // the chapter announcement made ahead, so the turn to the next chapter never waits
+  async annPrep(text) {
+    if (!text || S.ttsAnnounce === false || Voices.engine() !== 'gemini' || !S.gemKey) return;
+    const key = 'ann:gemini:' + GemTTS.voiceNow() + ':' + text;
+    if (await DB.get('kv', key).catch(() => null)) return;
+    const blob = await GemTTS.synth(text, GemTTS.voiceNow(), this.lang()); if (blob) await DB.put('kv', key, blob).catch(() => { });
   },
   async announce(text) {
     if (!text || S.ttsAnnounce === false) return;

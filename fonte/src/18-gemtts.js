@@ -35,8 +35,8 @@ const GemTTS = {
   },
   money(x) { return '$' + (x < 1 ? x.toFixed(2) : x.toFixed(2)).replace('.', ','); },
   // whose chapter is it? The first line of the chapter when it is just a name (HANNAH, Garrett…)
-  pov() {
-    const fl = Book.flow, txt = fl ? [...fl.querySelectorAll('h1,h2,h3,h4,h5,p')].slice(0, 5).map(x => (x.textContent || '').trim()).filter(Boolean) : [];
+  pov(fl0) {
+    const fl = fl0 || Book.flow, txt = fl ? [...fl.querySelectorAll('h1,h2,h3,h4,h5,p')].slice(0, 5).map(x => (x.textContent || '').trim()).filter(Boolean) : [];
     const r = Book.rec || {}, skip = [r.title, r.series, r.seriesT && r.seriesT.pt, r.seriesT && r.seriesT.en, r.titles && r.titles.pt, r.titles && r.titles.en].filter(Boolean).map(x => String(x).toLowerCase());
     for (const l of txt.slice(0, 4)) {
       if (skip.includes(l.toLowerCase())) continue; // the book's own name (DUNA) is not a narrator
@@ -55,13 +55,13 @@ const GemTTS = {
   // each book or series can have its own narration (e.g. a romance told only by a female voice)
   bookKey() { const r = Book.rec || {}; return r.series || r.work || r.id || ''; },
   bookPick() { return (S.gemBook || {})[this.bookKey()] || 'default'; },
-  voiceNow() {
+  voiceNow(fl) {
     const bp = this.bookPick();
-    if (bp === 'dualF' || bp === 'dual') { const g = this.gender(this.pov()); return g === 'f' ? (S.gemF || 'Sulafat') : (S.gemM || 'Charon'); }
+    if (bp === 'dualF' || bp === 'dual') { const g = this.gender(this.pov(fl)); return g === 'f' ? (S.gemF || 'Sulafat') : (S.gemM || 'Charon'); }
     if (bp === 'f') return S.gemF || 'Sulafat';
     if (bp === 'm') return S.gemM || 'Charon';
     if (!S.gemDual) return S.gemVoice || 'Charon';
-    const g = this.gender(this.pov());
+    const g = this.gender(this.pov(fl));
     return g === 'f' ? (S.gemF || 'Sulafat') : (S.gemM || 'Charon');
   },
   style(lang) {
@@ -79,9 +79,9 @@ const GemTTS = {
       generationConfig: Object.assign({ responseModalities: ['AUDIO'] }, this.plain ? {} : { temperature: 0.7, seed: 1009 + voice.length }, { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } }),
     });
     // every passage is checked before it plays: long silences are shortened (the voice sometimes "freezes" while the clock runs),
-    // and a passage much shorter or longer than its text (the voice skipped sentences or rambled) is asked for again, up to twice
+    // and a passage much shorter or longer than its text (the voice skipped sentences or rambled) is asked for again, once
     let f = null, rate = 24000, j = null, usd = 0, best = null;
-    for (let tries = 0; tries < 3; tries++) {
+    for (let tries = 0; tries < 2; tries++) {
       const r1 = await this.ask(body, text);
       j = r1.j; usd += r1.usd;
       const g = this.squeeze(r1.f, r1.rate), dur = g.length / r1.rate, ratio = text.length < 80 ? 1 : dur / (text.length / 14);
@@ -103,14 +103,24 @@ const GemTTS = {
   },
   async ask(body, text) {
     let j = null;
-    for (let k = 0; k < 4; k++) {
-      const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + this.MODEL + ':generateContent', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': S.gemKey }, body });
+    // too many requests in a minute (429) is normal for this voice: wait and try again (up to ~1.5 min) instead of stopping the book.
+    // Only Google's daily limit stops it.
+    const waits = [5, 10, 15, 25, 35];
+    for (let k = 0; k <= waits.length; k++) {
+      let r;
+      try { r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + this.MODEL + ':generateContent', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': S.gemKey }, body }); }
+      catch (e) { if (k < waits.length) { await sleep(waits[k] * 1000); continue; } throw new Error(t('gemNet')); }
       if (r.ok) { j = await r.json(); break; }
+      if (r.status === 429) {
+        const msg = await r.text().catch(() => '');
+        if (/PerDay|per day|daily/i.test(msg) || k >= waits.length) throw new Error(t('gemDayLimit'));
+        await sleep(waits[k] * 1000); continue;
+      }
+      if (r.status >= 500 && k < waits.length) { await sleep(waits[k] * 1000); continue; }
       if (r.status === 400 && !this.plain) { this.plain = true; const o = JSON.parse(body); delete o.generationConfig.temperature; delete o.generationConfig.seed; body = JSON.stringify(o); k--; continue; }
       if (r.status === 400 || r.status === 401 || r.status === 403) throw new Error(t('gemBadKey'));
       if (r.status === 402) throw new Error(t('gemNoCredit'));
-      if ((r.status === 429 || r.status >= 500) && k < 3) { await sleep(4000 * (k + 1)); continue; }
-      throw new Error(r.status === 429 ? t('gemDayLimit') : 'Gemini: ' + r.status);
+      throw new Error('Gemini: ' + r.status);
     }
     const part = ((((j.candidates || [])[0] || {}).content || {}).parts || []).find(p => p.inlineData);
     if (!part) throw new Error(t('gemEmpty'));
