@@ -86,10 +86,11 @@ function wavBlob(f32, rate) {
 /* a short record of what the voice player did, sent to the family library so problems on the phone can be seen */
 const VLog = {
   list: [],
+  init() { if (this.on) return; this.on = true; document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && this.list.length) { clearTimeout(this.tm); this.send(); } }); },
   add(...a) {
     const line = new Date().toISOString().slice(11, 19) + ' ' + a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' ');
-    this.list.push(line); if (this.list.length > 300) this.list.shift(); console.log('[voz]', line);
-    clearTimeout(this.tm); this.tm = setTimeout(() => this.send(), 8000);
+    this.init(); this.list.push(line); if (this.list.length > 300) this.list.shift(); console.log('[voz]', line);
+    clearTimeout(this.tm); this.tm = setTimeout(() => this.send(), 4000);
   },
   async send() {
     if (typeof Family === 'undefined' || !Family.on) return;
@@ -229,6 +230,7 @@ const NeuralPlayer = {
     this.init();
     const tok = ++this.token; this.voice = voice; this.lang = lang;
     if (Voices.engine() === 'gemini') { await this.layout(fromSeg, voice); if (tok !== this.token) return; }
+    VLog.add('play ch=' + Book.ch + ' de=' + fromSeg + ' frases=' + TTS.segs.length + ' trechos=' + this.chunks.length);
     this.k = Math.max(0, this.chunks.findIndex(c => c.last >= fromSeg));
     // where the voice stopped last time: the exact passage and second (unless you moved the page yourself since)
     this.resumeAt = 0;
@@ -258,8 +260,14 @@ const NeuralPlayer = {
     await this.start(tok);
   },
   async start(tok) {
-    const c = this.chunks[this.k];
-    if (!c) return TTS.nextChapter();
+    let c = this.chunks[this.k];
+    // no passage here but the chapter has text: the passages are rebuilt instead of skipping the whole chapter
+    if (!c && this.k < TTS.segs.length && TTS.segs.length && (this.chunks.length === 0 || this.chunks[this.chunks.length - 1].last < TTS.segs.length - 1)) {
+      VLog.add('sem trecho k=' + this.k + ' de ' + this.chunks.length + ', frases=' + TTS.segs.length + ': refazendo a divisão');
+      this.chunks = this.chunkify(TTS.segs); this.ahead.clear(); this.saveLay(Book.ch, TTS.segs, this.chunks);
+      this.k = Math.max(0, this.chunks.findIndex(x => x.last >= TTS.i)); c = this.chunks[this.k];
+    }
+    if (!c) { VLog.add('fim do capítulo ' + Book.ch + ' (k=' + this.k + '/' + this.chunks.length + ')'); return TTS.nextChapter(); }
     TTS.i = c.first; TTS.follow(c);
     let b;
     if (this.long) return this.playLong(tok);
@@ -282,7 +290,7 @@ const NeuralPlayer = {
       const fromEnd = this.resumeFromEnd; this.resumeFromEnd = 0;
       if (frac > 0 || fromEnd > 0) { await new Promise(r => { if (a.readyState >= 1) r(); else { a.addEventListener('loadedmetadata', r, { once: true }); setTimeout(r, 3000); } }); if (a.duration > 0) at = fromEnd > 0 ? Math.max(0, a.duration - fromEnd) : Math.max(0, frac * a.duration - 15); }
       if (at > 0) { await new Promise(r => { if (a.readyState >= 1) r(); else { a.addEventListener('loadedmetadata', r, { once: true }); setTimeout(r, 3000); } }); try { a.currentTime = at; } catch (e) { } }
-      await a.play(); NeuralPlayer.unlocked = true; VLog.add('play ok at=' + at);
+      await a.play(); NeuralPlayer.unlocked = true; this.playedCh = true; VLog.add('play ok at=' + at);
     } catch (e) { VLog.add('ERRO play ' + (e && e.name) + ' ' + (e && e.message)); TTS.pause(); if (e && e.name === 'NotAllowedError') toast(t('tapToPlay'), 5000); return; }
     this.posAt = 0; a.ontimeupdate = () => this.liveTick(c);
     this.meta();

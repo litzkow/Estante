@@ -226,7 +226,7 @@ const TTS = {
     } catch (e) { blob = null; }
     if (!blob) return this.sayLocal(text);
     const N = NeuralPlayer; N.init(); const a = N.audio, u = URL.createObjectURL(blob);
-    N.announcing = true; a.ontimeupdate = null;
+    N.announcing = true; a.ontimeupdate = null; VLog.add('aviso: ' + text);
     await new Promise(res => {
       let ok = false; const end = () => { if (ok) return; ok = true; a.removeEventListener('ended', end); a.removeEventListener('pause', onPause); res(); };
       const onPause = () => { if (!this.playing) end(); };
@@ -237,6 +237,10 @@ const TTS = {
   },
   async nextChapter() {
     const ann = this.playing && S.ttsAnnounce !== false;
+    VLog.add('próximo capítulo: de ' + Book.ch + ' playing=' + this.playing);
+    // safety: two chapter jumps in a row without any audio playing between them means something is wrong; stop instead of racing ahead
+    if (this.engineAudio() && Voices.engine() === 'gemini' && !NeuralPlayer.ab && this.lastNext && Date.now() - this.lastNext < 15000 && !NeuralPlayer.playedCh) { VLog.add('dois pulos seguidos sem tocar nada: pausando'); this.lastNext = 0; this.pause(); return; }
+    this.lastNext = Date.now(); NeuralPlayer.playedCh = false;
     if (ann) { this.loading(t('annNow')); await this.announce(this.annText(Book.ch, 'end')); this.loading(null); if (!this.playing) return; }
     if (this.sleepEoc) { this.sleepEoc = false; await Book.turnChapter(Math.min(Book.ch + 1, Book.data.count - 1), { frac: 0 }, 1); this.build(); this.i = 0; if (this.engineAudio()) NeuralPlayer.build(); this.pause(); toast(t('ttsSlept')); return; }
     if (Book.ch >= Book.data.count - 1) { if (ann) await this.announce(t('annBookEnd')); this.pause(); toast(t('ttsEnd')); return; }
