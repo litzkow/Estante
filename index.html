@@ -6275,7 +6275,7 @@ const NeuralPlayer = {
     // the chapter title (first line) is a passage of its own, so the spoken announcement can replace it
     const head = TTS.segs[0] && TTS.isHeadSeg(TTS.segs[0].t);
     TTS.segs.forEach((s, i) => {
-      const lim = !gem ? 220 : this.chunks.length <= (head ? 2 : 1) ? 450 : 2600; // fewer, longer AI passages: fewer seams where the tone could change
+      const lim = !gem ? 220 : this.chunks.length <= (head ? 2 : 1) ? 450 : 1200; // AI passages of about a minute: very long ones drift into another voice and glitch
       if (cur && !(head && cur.first === 0) && cur.lang === s.lang && cur.t.length + s.t.length < lim && s.s - cur.e < 4) { cur.t += ' ' + s.t; cur.e = s.e; cur.last = i; }
       else { cur = { s: s.s, e: s.e, t: s.t, first: i, last: i, lang: s.lang }; this.chunks.push(cur); }
     });
@@ -6299,6 +6299,7 @@ const NeuralPlayer = {
       if (lang !== this.lang || !voice) voice = await this.voiceFor(lang);
       const k = this.key(c, voice);
       let b = await DB.get('kv', k).catch(() => null);
+      if (b && Voices.engine() === 'gemini' && await GemTTS.badBlob(b)) { DB.del('kv', k).catch(() => { }); b = null; }
       if (!b) { b = await Voices.synth(c.t, voice, lang, show ? pc => TTS.loading(pc) : null); DB.put('kv', k, b).then(() => { if (Voices.engine() === 'gemini') GemTTS.remember(k, b.size); }).catch(() => { }); }
       return b;
     })();
@@ -7256,7 +7257,9 @@ const GemTTS = {
   // whose chapter is it? The first line of the chapter when it is just a name (HANNAH, Garrett…)
   pov() {
     const fl = Book.flow, txt = fl ? [...fl.querySelectorAll('h1,h2,h3,h4,h5,p')].slice(0, 5).map(x => (x.textContent || '').trim()).filter(Boolean) : [];
+    const r = Book.rec || {}, skip = [r.title, r.series, r.seriesT && r.seriesT.pt, r.seriesT && r.seriesT.en, r.titles && r.titles.pt, r.titles && r.titles.en].filter(Boolean).map(x => String(x).toLowerCase());
     for (const l of txt.slice(0, 4)) {
+      if (skip.includes(l.toLowerCase())) continue; // the book's own name (DUNA) is not a narrator
       const m = l.match(/^([A-ZÀ-Ý][A-Za-zÀ-ÿ'’-]{1,15})$/);
       if (m && !/^(cap[ií]tulo|chapter|parte|part|ep[ií]logo|epilogue|pr[oó]logo|prologue)$/i.test(m[1])) return m[1][0] + m[1].slice(1).toLowerCase();
     }
@@ -7290,14 +7293,35 @@ const GemTTS = {
     if (!S.gemKey) throw new Error(t('gemNoKey'));
     const s = this.spend(), b = this.budget();
     if (s.usd >= b) throw new Error(t('gemBudgetHit', { b: this.money(b) }));
+    // lower temperature and a fixed seed per voice: the same narrator every passage, without drifting into another voice
     const body = JSON.stringify({
       contents: [{ role: 'user', parts: [{ text, speechMetadata: { style: this.style(lang) } }] }],
-      generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } },
+      generationConfig: Object.assign({ responseModalities: ['AUDIO'] }, this.plain ? {} : { temperature: 0.7, seed: 1009 + voice.length }, { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } }),
     });
+    // a passage with a burst of static (a known glitch of the AI voice) is asked for again, up to twice; if it still comes, the burst is cut out
+    let f = null, rate = 24000, j = null, usd = 0;
+    for (let tries = 0; tries < 3; tries++) {
+      const r1 = await this.ask(body, text);
+      j = r1.j; usd += r1.usd; f = r1.f; rate = r1.rate;
+      if (!this.noise(f, rate).length) break;
+      console.warn('voz: chiado no trecho, pedindo de novo', tries + 1);
+    }
+    const bad = this.noise(f, rate);
+    if (bad.length) this.mute(f, rate, bad);
+    const blob = wavBlob(f, rate), sec = f.length / rate;
+    const s2 = this.spend(); s2.usd += usd; s2.sec += sec; s2.req++; s2.dreq = (s2.dreq || 0) + 1;
+    if (!s2.warned && s2.usd >= b * 0.8) { s2.warned = true; setTimeout(() => toast(t('gemBudget80', { u: this.money(s2.usd), b: this.money(b) }), 7000), 50); }
+    this.save(s2);
+    this.report();
+    if (S.gemNotify && Date.now() - (this.lastCheck || 0) > 5 * 60000) { this.lastCheck = Date.now(); setTimeout(() => this.checkFamily(), 2000); }
+    return blob;
+  },
+  async ask(body, text) {
     let j = null;
     for (let k = 0; k < 4; k++) {
       const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + this.MODEL + ':generateContent', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': S.gemKey }, body });
       if (r.ok) { j = await r.json(); break; }
+      if (r.status === 400 && !this.plain) { this.plain = true; const o = JSON.parse(body); delete o.generationConfig.temperature; delete o.generationConfig.seed; body = JSON.stringify(o); k--; continue; }
       if (r.status === 400 || r.status === 401 || r.status === 403) throw new Error(t('gemBadKey'));
       if (r.status === 402) throw new Error(t('gemNoCredit'));
       if ((r.status === 429 || r.status >= 500) && k < 3) { await sleep(4000 * (k + 1)); continue; }
@@ -7314,17 +7338,41 @@ const GemTTS = {
     for (let i = 0; i < i16.length; i++) { const v = i16[i] / 32768; f[i] = v; if (Math.abs(v) > 0.01) { sq += v * v; n++; } }
     const rms = n ? Math.sqrt(sq / n) : 0, gain = rms > 0 ? Math.min(3, 0.12 / rms) : 1;
     if (Math.abs(gain - 1) > 0.05) for (let i = 0; i < f.length; i++) f[i] = Math.max(-0.98, Math.min(0.98, f[i] * gain));
-    const blob = wavBlob(f, rate), sec = f.length / rate;
     // count what Google will charge
-    const u = j.usageMetadata || {}, p = this.price();
+    const sec = f.length / rate, u = j.usageMetadata || {}, p = this.price();
     const tin = u.promptTokenCount || Math.ceil(text.length / 4) + 80, tout = u.candidatesTokenCount || Math.ceil(sec * 25);
-    const usd = (tin * p.in + tout * p.out) / 1e6;
-    const s2 = this.spend(); s2.usd += usd; s2.sec += sec; s2.req++; s2.dreq = (s2.dreq || 0) + 1;
-    if (!s2.warned && s2.usd >= b * 0.8) { s2.warned = true; setTimeout(() => toast(t('gemBudget80', { u: this.money(s2.usd), b: this.money(b) }), 7000), 50); }
-    this.save(s2);
-    this.report();
-    if (S.gemNotify && Date.now() - (this.lastCheck || 0) > 5 * 60000) { this.lastCheck = Date.now(); setTimeout(() => this.checkFamily(), 2000); }
-    return blob;
+    return { j, f, rate, usd: (tin * p.in + tout * p.out) / 1e6 };
+  },
+  // static bursts: loud stretches (20 ms frames) that cross zero like white noise, lasting 0.2 s or more. Speech never does that.
+  noise(f, rate) {
+    const fl = Math.round(rate * 0.02), nf = Math.floor(f.length / fl), out = [];
+    let start = -1;
+    for (let k = 0; k <= nf; k++) {
+      let hit = false;
+      if (k < nf) {
+        let z = 0, sq = 0; const s = k * fl;
+        for (let i = s + 1; i < s + fl; i++) { if ((f[i] >= 0) !== (f[i - 1] >= 0)) z++; sq += f[i] * f[i]; }
+        hit = z / fl > 0.33 && Math.sqrt(sq / fl) > 0.12;
+      }
+      if (hit && start < 0) start = k;
+      if (!hit && start >= 0) { if (k - start >= 12) out.push([start * fl, k * fl]); start = -1; }
+    }
+    return out;
+  },
+  mute(f, rate, bad) {
+    const fade = Math.round(rate * 0.015);
+    for (const [a, b] of bad) for (let i = Math.max(0, a - fade); i < Math.min(f.length, b + fade); i++) {
+      const g = i < a ? (a - i) / fade : i >= b ? (i - b) / fade : 0; f[i] *= Math.min(1, g);
+    }
+  },
+  // audio already kept on the phone: if it has a burst of static, it is thrown away and made again
+  async badBlob(blob) {
+    try {
+      const buf = await blob.arrayBuffer(); if (buf.byteLength < 48) return false;
+      const dv = new DataView(buf), rate = dv.getUint32(24, true) || 24000, n = (buf.byteLength - 44) >> 1, f = new Float32Array(n);
+      for (let i = 0; i < n; i++) f[i] = dv.getInt16(44 + i * 2, true) / 32768;
+      return this.noise(f, rate).length > 0;
+    } catch (e) { return false; }
   },
   // translation and other text AI also go into the same monthly count (estimated from the tokens Google reports)
   addText(u) {
