@@ -207,7 +207,10 @@ const NeuralPlayer = {
     return this.vcache[k];
   },
   // AI voice: the version of the narrator's instructions is part of the key, so a new version makes every passage again
-  key(c, voice) { let h = 0; const s = voice + '|' + (Voices.engine() === 'gemini' ? GemTTS.VER + '|' : '') + c.t; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return 'au:' + Voices.engine() + ':' + h; },
+  key(c, voice) {
+    // (automatic voice: the book's own voice is part of the key, so a book never mixes passages made by two voices)
+    if (voice === 'g:auto' && Voices.engine() === 'gemini' && !GemTTS.twoPov()) voice = 'g:' + GemTTS.autoVoice();
+    let h = 0; const s = voice + '|' + (Voices.engine() === 'gemini' ? GemTTS.VER + '|' : '') + c.t; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return 'au:' + Voices.engine() + ':' + h; },
   async get(i, voice, lang, show) {
     const c = this.chunks[i]; if (!c) return null;
     if (this.ahead.has(i)) return this.ahead.get(i);

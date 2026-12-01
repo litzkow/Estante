@@ -56,14 +56,26 @@ const GemTTS = {
   // each book or series can have its own narration (e.g. a romance told only by a female voice)
   bookKey() { const r = Book.rec || {}; return r.series || r.work || r.id || ''; },
   bookPick() { return (S.gemBook || {})[this.bookKey()] || 'default'; },
+  // the voice that fits the book, chosen automatically (the reader can still pick another one for that book)
+  autoVoice(rec) {
+    const r = rec || Book.rec || {}, k = [r.series, r.seriesT && r.seriesT.pt, r.seriesT && r.seriesT.en, r.title, r.titles && r.titles.pt, r.titles && r.titles.en, r.author].filter(Boolean).join(' ').toLowerCase();
+    const rules = [
+      [/harry potter|duna|dune|tolkien|senhor dos an[eé]is|lord of the rings|gelo e fogo|ice and fire|game of thrones|guerra dos tronos|dr[aá]cula|frankenstein|odisseia|odyssey|il[ií]ada|iliad|cavaleiro dos sete reinos/, 'Charon'], // épico, sombrio: grave e solene
+      [/alice|grimm|contos de fadas|fairy|pequeno pr[ií]ncipe|little prince|peter pan|o[sz] de oz|wizard of oz/, 'Sulafat'], // contos e infância: feminina e calorosa
+      [/dom casmurro|br[aá]s cubas|machado de assis|cortiço|iracema|quixote|quijote|m[aá]quina do tempo|time machine|wells/, 'Algieba'], // clássicos com narrador irônico: masculina e suave
+      [/walking dead|the boys|invincible|invenc[ií]vel|stephen king|thriller|terror/, 'Orus'], // ação e suspense: firme
+    ];
+    for (const [re, v] of rules) if (re.test(k)) return v;
+    return S.gemVoice || 'Charon';
+  },
+  twoPov(rec) { const r = rec || Book.rec || {}; return /off-?campus|briar/i.test((r.series || '') + ' ' + ((r.seriesT && r.seriesT.en) || '')); },
   voiceNow(fl) {
     const bp = this.bookPick();
     if (bp === 'dualF' || bp === 'dual') { const g = this.gender(this.pov(fl)); return g === 'f' ? (S.gemF || 'Sulafat') : (S.gemM || 'Charon'); }
     if (bp === 'f') return S.gemF || 'Sulafat';
     if (bp === 'm') return S.gemM || 'Charon';
-    // two narrators (a woman's chapters, a man's chapters) only in books told that way (Off-Campus) or set so for that book; every other book: one voice
-    const r = Book.rec || {}, twoPov = /off-?campus|briar/i.test((r.series || '') + ' ' + ((r.seriesT && r.seriesT.en) || ''));
-    if (!S.gemDual || !twoPov) return S.gemVoice || 'Charon';
+    // automatic: two narrators (a woman's chapters, a man's chapters) only in books told that way (Off-Campus); every other book, its one voice
+    if (!this.twoPov()) return this.autoVoice();
     const g = this.gender(this.pov(fl));
     return g === 'f' ? (S.gemF || 'Sulafat') : (S.gemM || 'Charon');
   },
@@ -350,7 +362,7 @@ const GemTTS = {
         el('button', { class: 'btn', style: { padding: '6px 12px' }, text: t('gemPovSwap'), onclick: () => { const m = Object.assign({}, S.gemPov || {}); m[pov.toLowerCase()] = this.gender(pov) === 'f' ? 'm' : 'f'; setS('gemPov', m); NeuralPlayer.vcache = {}; onChange && onChange(true); } })) : '');
     const rec = Book.rec || {}, bname = rec.series || rec.title || '';
     const perBook = bname ? el('div', {}, lbl(t('gemThisBook', { n: bname })),
-      wSeg([['default', t('gemBookDefault')], ['dual', t('gemBookDual')], ['f', t('gemBookOnly', { v: S.gemF || 'Sulafat' })], ['m', t('gemBookOnly', { v: S.gemM || 'Charon' })]], this.bookPick(),
+      wSeg([['default', t('gemBookDefault') + ' (' + (this.twoPov() ? t('gemBookDual').toLowerCase() : this.autoVoice()) + ')'], ['dual', t('gemBookDual')], ['f', t('gemBookOnly', { v: S.gemF || 'Sulafat' })], ['m', t('gemBookOnly', { v: S.gemM || 'Charon' })]], this.bookPick(),
         x => { const m = Object.assign({}, S.gemBook || {}); if (x === 'default') delete m[this.bookKey()]; else m[this.bookKey()] = x; setS('gemBook', m); NeuralPlayer.vcache = {}; onChange && onChange(); }, 'wrap')) : '';
     const bar = el('div', { class: 'gem-bar' }, el('i', { style: { width: Math.round(sm.pct * 100) + '%', background: sm.pct >= 0.8 ? '#e5484d' : '' } }));
     const hrs = sm.sec / 3600;

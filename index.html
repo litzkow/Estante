@@ -1141,7 +1141,7 @@ const STR = {
   gemNotifyOn: ['Pronto: os avisos de gasto chegam só neste aparelho', 'Done: spending alerts come to this device only'],
   gemNStepT: ['Voz de IA: {u} gastos este mês', 'AI voice: {u} spent this month'], gemNStepB: ['Total da família: {u} de {c}. {p}', 'Household total: {u} of {c}. {p}'],
   gemN80T: ['Voz de IA: 80% do limite do mês', 'AI voice: 80% of the monthly limit'], gemN80B: ['Já foram {u} de {c}. {p}', '{u} of {c} used. {p}'],
-  gemNFullT: ['Voz de IA: limite do mês atingido', 'AI voice: monthly limit reached'], gemNFullB: ['{u} de {c}. A recarga do Google para até o mês virar. {p}', '{u} of {c}. Google stops reloading until next month. {p}'], gemSharing: ['Enviando…', 'Sending…'], gemShared: ['Pronto: os aparelhos da família recebem a chave sozinhos', 'Done: family devices get the key on their own'], gemBookDefault: ['Padrão', 'Default'], gemBookDual: ['Duas vozes', 'Two voices'], gemBookOnly: ['Só {v}', 'Only {v}'],
+  gemNFullT: ['Voz de IA: limite do mês atingido', 'AI voice: monthly limit reached'], gemNFullB: ['{u} de {c}. A recarga do Google para até o mês virar. {p}', '{u} of {c}. Google stops reloading until next month. {p}'], gemSharing: ['Enviando…', 'Sending…'], gemShared: ['Pronto: os aparelhos da família recebem a chave sozinhos', 'Done: family devices get the key on their own'], gemBookDefault: ['Automática', 'Automatic'], gemBookDual: ['Duas vozes', 'Two voices'], gemBookOnly: ['Só {v}', 'Only {v}'],
   gemThisMonth: ['Gasto neste mês', 'Spent this month'], gemSpendLine: ['{h} narrados · {r} pedidos hoje · {c} MB guardados no aparelho', '{h} narrated · {r} requests today · {c} MB saved on the device'],
   gemPriceLine: ['Preço do Google: cerca de {p} por hora ouvida (dobra em 1º de janeiro). Ouvir de novo o que já tocou não custa nada.', 'Google price: about {p} per hour (doubles on January 1). Replaying what already played is free.'],
   gemHist: ['Meses anteriores:', 'Previous months:'], gemBudgetLbl: ['Limite por mês (a voz para quando chegar)', 'Monthly limit (the voice stops when reached)'],
@@ -6401,7 +6401,10 @@ const NeuralPlayer = {
     return this.vcache[k];
   },
   // AI voice: the version of the narrator's instructions is part of the key, so a new version makes every passage again
-  key(c, voice) { let h = 0; const s = voice + '|' + (Voices.engine() === 'gemini' ? GemTTS.VER + '|' : '') + c.t; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return 'au:' + Voices.engine() + ':' + h; },
+  key(c, voice) {
+    // (automatic voice: the book's own voice is part of the key, so a book never mixes passages made by two voices)
+    if (voice === 'g:auto' && Voices.engine() === 'gemini' && !GemTTS.twoPov()) voice = 'g:' + GemTTS.autoVoice();
+    let h = 0; const s = voice + '|' + (Voices.engine() === 'gemini' ? GemTTS.VER + '|' : '') + c.t; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return 'au:' + Voices.engine() + ':' + h; },
   async get(i, voice, lang, show) {
     const c = this.chunks[i]; if (!c) return null;
     if (this.ahead.has(i)) return this.ahead.get(i);
@@ -7505,14 +7508,26 @@ const GemTTS = {
   // each book or series can have its own narration (e.g. a romance told only by a female voice)
   bookKey() { const r = Book.rec || {}; return r.series || r.work || r.id || ''; },
   bookPick() { return (S.gemBook || {})[this.bookKey()] || 'default'; },
+  // the voice that fits the book, chosen automatically (the reader can still pick another one for that book)
+  autoVoice(rec) {
+    const r = rec || Book.rec || {}, k = [r.series, r.seriesT && r.seriesT.pt, r.seriesT && r.seriesT.en, r.title, r.titles && r.titles.pt, r.titles && r.titles.en, r.author].filter(Boolean).join(' ').toLowerCase();
+    const rules = [
+      [/harry potter|duna|dune|tolkien|senhor dos an[eé]is|lord of the rings|gelo e fogo|ice and fire|game of thrones|guerra dos tronos|dr[aá]cula|frankenstein|odisseia|odyssey|il[ií]ada|iliad|cavaleiro dos sete reinos/, 'Charon'], // épico, sombrio: grave e solene
+      [/alice|grimm|contos de fadas|fairy|pequeno pr[ií]ncipe|little prince|peter pan|o[sz] de oz|wizard of oz/, 'Sulafat'], // contos e infância: feminina e calorosa
+      [/dom casmurro|br[aá]s cubas|machado de assis|cortiço|iracema|quixote|quijote|m[aá]quina do tempo|time machine|wells/, 'Algieba'], // clássicos com narrador irônico: masculina e suave
+      [/walking dead|the boys|invincible|invenc[ií]vel|stephen king|thriller|terror/, 'Orus'], // ação e suspense: firme
+    ];
+    for (const [re, v] of rules) if (re.test(k)) return v;
+    return S.gemVoice || 'Charon';
+  },
+  twoPov(rec) { const r = rec || Book.rec || {}; return /off-?campus|briar/i.test((r.series || '') + ' ' + ((r.seriesT && r.seriesT.en) || '')); },
   voiceNow(fl) {
     const bp = this.bookPick();
     if (bp === 'dualF' || bp === 'dual') { const g = this.gender(this.pov(fl)); return g === 'f' ? (S.gemF || 'Sulafat') : (S.gemM || 'Charon'); }
     if (bp === 'f') return S.gemF || 'Sulafat';
     if (bp === 'm') return S.gemM || 'Charon';
-    // two narrators (a woman's chapters, a man's chapters) only in books told that way (Off-Campus) or set so for that book; every other book: one voice
-    const r = Book.rec || {}, twoPov = /off-?campus|briar/i.test((r.series || '') + ' ' + ((r.seriesT && r.seriesT.en) || ''));
-    if (!S.gemDual || !twoPov) return S.gemVoice || 'Charon';
+    // automatic: two narrators (a woman's chapters, a man's chapters) only in books told that way (Off-Campus); every other book, its one voice
+    if (!this.twoPov()) return this.autoVoice();
     const g = this.gender(this.pov(fl));
     return g === 'f' ? (S.gemF || 'Sulafat') : (S.gemM || 'Charon');
   },
@@ -7799,7 +7814,7 @@ const GemTTS = {
         el('button', { class: 'btn', style: { padding: '6px 12px' }, text: t('gemPovSwap'), onclick: () => { const m = Object.assign({}, S.gemPov || {}); m[pov.toLowerCase()] = this.gender(pov) === 'f' ? 'm' : 'f'; setS('gemPov', m); NeuralPlayer.vcache = {}; onChange && onChange(true); } })) : '');
     const rec = Book.rec || {}, bname = rec.series || rec.title || '';
     const perBook = bname ? el('div', {}, lbl(t('gemThisBook', { n: bname })),
-      wSeg([['default', t('gemBookDefault')], ['dual', t('gemBookDual')], ['f', t('gemBookOnly', { v: S.gemF || 'Sulafat' })], ['m', t('gemBookOnly', { v: S.gemM || 'Charon' })]], this.bookPick(),
+      wSeg([['default', t('gemBookDefault') + ' (' + (this.twoPov() ? t('gemBookDual').toLowerCase() : this.autoVoice()) + ')'], ['dual', t('gemBookDual')], ['f', t('gemBookOnly', { v: S.gemF || 'Sulafat' })], ['m', t('gemBookOnly', { v: S.gemM || 'Charon' })]], this.bookPick(),
         x => { const m = Object.assign({}, S.gemBook || {}); if (x === 'default') delete m[this.bookKey()]; else m[this.bookKey()] = x; setS('gemBook', m); NeuralPlayer.vcache = {}; onChange && onChange(); }, 'wrap')) : '';
     const bar = el('div', { class: 'gem-bar' }, el('i', { style: { width: Math.round(sm.pct * 100) + '%', background: sm.pct >= 0.8 ? '#e5484d' : '' } }));
     const hrs = sm.sec / 3600;
