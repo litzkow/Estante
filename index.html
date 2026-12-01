@@ -6328,7 +6328,11 @@ const NeuralPlayer = {
     if (pos && pos.at > (Book.manualAt || 0) && voice) {
       for (let d = 0; d < this.chunks.length; d++) for (const j of [this.k + d, this.k - d]) {
         const c = this.chunks[j]; if (!c || this.resumeAt) continue;
-        if (this.key(c, voice) === pos.k) { this.k = j; this.resumeAt = Math.max(0, pos.t - 3); }
+        if (this.key(c, voice) === pos.k) {
+          // come back 15 s before where you stopped (a short recap); if that falls in the passage before, start near its end
+          if (pos.t >= 15.5 || j === 0) { this.k = j; this.resumeAt = Math.max(0.01, pos.t - 15); }
+          else { this.k = j - 1; this.resumeFromEnd = 15 - pos.t; this.resumeAt = 0.01; }
+        }
       }
       // the passages changed (another voice, other passage sizes): go by the sentence itself
       if (!this.resumeAt && pos.s != null) {
@@ -6362,7 +6366,8 @@ const NeuralPlayer = {
     const a = this.audio; this.silent = false; a.ontimeupdate = null; a.src = u; a.playbackRate = S.ttsRate || 1;
     let at = this.resumeAt; this.resumeAt = 0; const frac = this.resumeFrac; this.resumeFrac = 0;
     try {
-      if (frac > 0) { await new Promise(r => { if (a.readyState >= 1) r(); else { a.addEventListener('loadedmetadata', r, { once: true }); setTimeout(r, 3000); } }); if (a.duration > 0) at = Math.max(0, frac * a.duration - 2); }
+      const fromEnd = this.resumeFromEnd; this.resumeFromEnd = 0;
+      if (frac > 0 || fromEnd > 0) { await new Promise(r => { if (a.readyState >= 1) r(); else { a.addEventListener('loadedmetadata', r, { once: true }); setTimeout(r, 3000); } }); if (a.duration > 0) at = fromEnd > 0 ? Math.max(0, a.duration - fromEnd) : Math.max(0, frac * a.duration - 15); }
       if (at > 0) { await new Promise(r => { if (a.readyState >= 1) r(); else { a.addEventListener('loadedmetadata', r, { once: true }); setTimeout(r, 3000); } }); try { a.currentTime = at; } catch (e) { } }
       await a.play(); NeuralPlayer.unlocked = true;
     } catch (e) { TTS.pause(); if (e && e.name === 'NotAllowedError') toast(t('tapToPlay'), 5000); return; }
@@ -6409,7 +6414,7 @@ const NeuralPlayer = {
     catch (e) { this.lastErr = 'download ' + (e && e.message); TTS.loading(null); if (tok === this.token) TTS.fail(new Error(t('abNet'))); return; }
     TTS.loading(null);
     if (tok !== this.token || !TTS.playing) return;
-    this.ab = Object.assign({}, m, { ch, sync: !m.len || m.len === (Book.rootText || '').length || (m.times.length > 0 && m.times[m.times.length - 1][1] === TTS.segs.length - 1), volta: volta ? Math.max(0, volta.t - 3) : 0 });
+    this.ab = Object.assign({}, m, { ch, sync: !m.len || m.len === (Book.rootText || '').length || (m.times.length > 0 && m.times[m.times.length - 1][1] === TTS.segs.length - 1), volta: volta ? Math.max(0, volta.t - 15) : 0 });
     // music: before the narrator (only when the chapter starts from the beginning) and after the last sentence; never under the voice
     if (S.abMusic !== false) {
       const [ini, fim] = await musica;
@@ -6427,7 +6432,7 @@ const NeuralPlayer = {
     const m = this.ab, rec = Book.rec, voice = this.voice, ch = m.ch; this.abPhase = 'main';
     const a = this.audio; a.ontimeupdate = null; this.silent = false; a.src = m.url; a.playbackRate = S.ttsRate || 1;
     let st = 0; if (this.ab.sync && fromSeg > 0) { const x = m.times.find(x => x[1] >= fromSeg); if (x) st = x[0]; }
-    if (m.volta) st = m.volta; // continue 3 s before where you stopped
+    if (m.volta) st = m.volta; // continue 15 s before where you stopped (a short recap)
     this.posAt = 0;
     try {
       if (st) { await new Promise(r => { if (a.readyState >= 1) r(); else a.addEventListener('loadedmetadata', r, { once: true }); }); a.currentTime = st; }
@@ -6473,7 +6478,11 @@ const NeuralPlayer = {
       try {
         const off = seg.s; Book.curOff = off;
         Book.rec.pos = { ch: Book.ch, off, frac: Book.pages ? Book.pageOfOffset(off) / Book.pages : 0, anchor: Book.rootText.slice(off, off + 64), tr: Trans.mode(Book.rec) };
+        // listening counts as reading: the percentage moves and the book shows up in "Lendo agora"
+        const sz = Book.data && Book.data.spine && Book.data.spine[Book.ch] ? Book.data.spine[Book.ch].size : 0;
+        if (sz && Book.total && Book.cum) { const pc = clamp((Book.cum[Book.ch] + (Book.rootText.length ? off / Book.rootText.length : 0) * sz) / Book.total, 0, 1); if (pc > 0) Book.rec.pct = Math.max(0.001, pc); }
         Book.rec.posAt = Date.now(); Resume.save(Book.rec);
+        if (Date.now() - (this.recAt || 0) > 20000) { this.recAt = Date.now(); saveRec(Book.rec).catch(() => { }); }
       } catch (e) { }
     }
   },
