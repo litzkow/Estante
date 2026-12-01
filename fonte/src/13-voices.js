@@ -83,6 +83,19 @@ function wavBlob(f32, rate) {
   return new Blob([buf], { type: 'audio/wav' });
 }
 
+/* a short record of what the voice player did, sent to the family library so problems on the phone can be seen */
+const VLog = {
+  list: [],
+  add(...a) {
+    const line = new Date().toISOString().slice(11, 19) + ' ' + a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' ');
+    this.list.push(line); if (this.list.length > 300) this.list.shift(); console.log('[voz]', line);
+    clearTimeout(this.tm); this.tm = setTimeout(() => this.send(), 8000);
+  },
+  async send() {
+    if (typeof Family === 'undefined' || !Family.on) return;
+    try { await Family.putJSON('diag/voz-' + GemTTS.devId() + '.json', { at: Date.now(), ua: navigator.userAgent, book: (Book.rec || {}).title, ch: Book.ch, log: this.list.slice(-300) }, 'Estante: registro da voz'); } catch (e) { }
+  },
+};
 /* plays passages one after another, generating ahead and caching on the device */
 const NeuralPlayer = {
   audio: null, chunks: [], k: 0, ahead: new Map(), urls: [], token: 0, busy: false, behind: 0,
@@ -90,6 +103,9 @@ const NeuralPlayer = {
     if (this.audio) return;
     const a = this.audio = new Audio(); a.preload = 'auto'; a.setAttribute('playsinline', ''); a.preservesPitch = true;
     const done = () => { if (this.announcing) return; if (this.silent) { this.silent = false; return; } if (TTS.playing && TTS.engineAudio() && !this.loadingNow) this.next(); };
+    a.addEventListener('ended', () => VLog.add('ended k=' + this.k + ' t=' + a.currentTime.toFixed(1)));
+    for (const ev of ['play', 'playing', 'pause', 'stalled', 'waiting', 'emptied']) a.addEventListener(ev, () => VLog.add(ev + ' k=' + this.k + ' t=' + a.currentTime.toFixed(1) + ' d=' + (a.duration || 0).toFixed(1) + ' silent=' + !!this.silent));
+    a.addEventListener('error', () => VLog.add('ERRO áudio ' + (a.error && a.error.code) + ' k=' + this.k));
     a.addEventListener('ended', done);
     a.addEventListener('error', () => { if (this.silent || !a.getAttribute('src')) { this.silent = false; return; } this.lastErr = 'media ' + (a.error && a.error.code); if (this.ab && TTS.playing) { TTS.fail(new Error(t('abNet'))); return; } done(); });
     if ('mediaSession' in navigator) {
@@ -220,8 +236,10 @@ const NeuralPlayer = {
     if (!this.voice) { this.lang = this.lang || TTS.lang(); this.voice = await this.voiceFor(this.lang); }
     this.loadingNow = true;
     const waitFrom = Date.now(), wasAhead = this.ahead.has(this.k);
+    VLog.add('start k=' + this.k + '/' + this.chunks.length + ' ch=' + Book.ch + ' voz=' + this.voice + ' tok=' + tok + ' pronto=' + wasAhead);
     try { TTS.loading(0); b = await this.get(this.k, this.voice, this.lang, true); }
-    catch (e) { this.loadingNow = false; TTS.loading(null); if (tok === this.token) TTS.fail(e); return; }
+    catch (e) { this.loadingNow = false; TTS.loading(null); VLog.add('ERRO get ' + (e && e.message)); if (tok === this.token) TTS.fail(e); return; }
+    VLog.add('get ok k=' + this.k + ' bytes=' + (b && b.size) + ' espera=' + (Date.now() - waitFrom) + 'ms tok=' + tok + '/' + this.token + ' playing=' + TTS.playing);
     this.loadingNow = false;
     TTS.loading(null);
     // the phone is generating slower than it reads: say so once, with what helps
@@ -234,8 +252,8 @@ const NeuralPlayer = {
       const fromEnd = this.resumeFromEnd; this.resumeFromEnd = 0;
       if (frac > 0 || fromEnd > 0) { await new Promise(r => { if (a.readyState >= 1) r(); else { a.addEventListener('loadedmetadata', r, { once: true }); setTimeout(r, 3000); } }); if (a.duration > 0) at = fromEnd > 0 ? Math.max(0, a.duration - fromEnd) : Math.max(0, frac * a.duration - 15); }
       if (at > 0) { await new Promise(r => { if (a.readyState >= 1) r(); else { a.addEventListener('loadedmetadata', r, { once: true }); setTimeout(r, 3000); } }); try { a.currentTime = at; } catch (e) { } }
-      await a.play(); NeuralPlayer.unlocked = true;
-    } catch (e) { TTS.pause(); if (e && e.name === 'NotAllowedError') toast(t('tapToPlay'), 5000); return; }
+      await a.play(); NeuralPlayer.unlocked = true; VLog.add('play ok at=' + at);
+    } catch (e) { VLog.add('ERRO play ' + (e && e.name) + ' ' + (e && e.message)); TTS.pause(); if (e && e.name === 'NotAllowedError') toast(t('tapToPlay'), 5000); return; }
     this.posAt = 0; a.ontimeupdate = () => this.liveTick(c);
     this.meta();
     // generate the next passages while this one plays (one at a time: the phone does the work)

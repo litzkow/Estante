@@ -88,12 +88,13 @@ const GemTTS = {
       const score = Math.abs(Math.log(ratio)) + (this.noise(g, r1.rate).length ? 5 : 0);
       if (!best || score < best.score) best = { f: g, rate: r1.rate, score };
       if (ratio >= 0.6 && ratio <= 1.65 && score < 5) break;
-      console.warn('voz: trecho estranho (duração ' + ratio.toFixed(2) + ' do esperado), pedindo de novo', tries + 1);
+      VLog.add('trecho estranho: duração ' + ratio.toFixed(2) + ' do esperado, pedindo de novo');
     }
     f = best.f; rate = best.rate;
     const bad = this.noise(f, rate);
     if (bad.length) this.mute(f, rate, bad);
     const blob = wavBlob(f, rate), sec = f.length / rate;
+    VLog.add('voz gerada ' + sec.toFixed(1) + 's de ' + text.length + ' letras: ' + text.slice(0, 40));
     const s2 = this.spend(); s2.usd += usd; s2.sec += sec; s2.req++; s2.dreq = (s2.dreq || 0) + 1;
     if (!s2.warned && s2.usd >= b * 0.8) { s2.warned = true; setTimeout(() => toast(t('gemBudget80', { u: this.money(s2.usd), b: this.money(b) }), 7000), 50); }
     this.save(s2);
@@ -111,6 +112,7 @@ const GemTTS = {
       try { r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + this.MODEL + ':generateContent', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': S.gemKey }, body }); }
       catch (e) { if (k < waits.length) { await sleep(waits[k] * 1000); continue; } throw new Error(t('gemNet')); }
       if (r.ok) { j = await r.json(); break; }
+      VLog.add('Google respondeu ' + r.status + ' (tentativa ' + (k + 1) + ')');
       if (r.status === 429) {
         const msg = await r.text().catch(() => '');
         if (/PerDay|per day|daily/i.test(msg) || k >= waits.length) throw new Error(t('gemDayLimit'));

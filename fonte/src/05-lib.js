@@ -195,7 +195,7 @@ const Lib = {
     const group = list => { const out = [], seen = new Set(); for (const b of list) { if (!b.series) { out.push(b); continue; } if (seen.has(b.series)) continue; seen.add(b.series); const bs = series.get(b.series); out.push(isFolder(bs) ? { folder: true, series: b.series, books: bs } : b); } return out; };
     const fresh = all.filter(b => this.isNew(b)).sort((a, b) => (b.added || 0) - (a.added || 0));
     shelf(t('shNew'), group(fresh), { cls: 'fresh', sub: t('nNew', { n: fresh.length }), more: fresh.length > 3 ? go('new') : null });
-    shelf(t('shReading'), all.filter(b => b.pct > 0 && !b.finished && (!cont || b.id !== cont.id)).sort(byRecent));
+    shelf(t('shReading'), all.filter(b => (b.pct > 0 || (cont && b.id === cont.id)) && !b.finished).sort(byRecent)); // o livro aberto por último também (era só no cartão de cima)
     const folders = [...series.entries()].filter(([, bs]) => isFolder(bs)).sort((a, b) => serName(a[0]).localeCompare(serName(b[0]), S.lang === 'en' ? 'en' : 'pt', { sensitivity: 'base', numeric: true })).map(([name, bs]) => ({ folder: true, series: name, books: bs }));  // séries sempre em ordem alfabética (pelo nome na língua do app)
     // vale o que são os volumes numerados (The Walking Dead é quadrinho mesmo tendo romances em "Do mesmo universo")
     const isComic = f => { const main = f.books.filter(b => !b.sextra); return (main.length ? main : f.books).every(b => b.kind === 'comic'); };

@@ -107,6 +107,7 @@ const TTS = {
     } catch (e) { }
   },
   async play() {
+    if (typeof VLog !== 'undefined') VLog.add('PLAY apertado livro=' + ((Book.rec || {}).title) + ' ch=' + Book.ch + ' i=' + this.i + ' motor=' + Voices.engine());
     this.playing = true; this.keepAwake(true); this.ui();
     if (!this.engineAudio()) return this.speak();
     this.unlock();
@@ -117,6 +118,7 @@ const TTS = {
     NeuralPlayer.play(this.i, v.id, lang);
   },
   pause() {
+    if (typeof VLog !== 'undefined') VLog.add('PAUSA ' + new Error().stack.split('\n').slice(1, 4).map(x => x.trim().split(' ')[1]).join(' < '));
     this.playing = false; this.u = null;
     if (this.engineAudio()) NeuralPlayer.pause(); else speechSynthesis.cancel();
     this.keepAwake(false); this.ui();
