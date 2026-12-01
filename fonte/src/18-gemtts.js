@@ -78,14 +78,19 @@ const GemTTS = {
       contents: [{ role: 'user', parts: [{ text, speechMetadata: { style: this.style(lang) } }] }],
       generationConfig: Object.assign({ responseModalities: ['AUDIO'] }, this.plain ? {} : { temperature: 0.7, seed: 1009 + voice.length }, { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } }),
     });
-    // a passage with a burst of static (a known glitch of the AI voice) is asked for again, up to twice; if it still comes, the burst is cut out
-    let f = null, rate = 24000, j = null, usd = 0;
+    // every passage is checked before it plays: long silences are shortened (the voice sometimes "freezes" while the clock runs),
+    // and a passage much shorter or longer than its text (the voice skipped sentences or rambled) is asked for again, up to twice
+    let f = null, rate = 24000, j = null, usd = 0, best = null;
     for (let tries = 0; tries < 3; tries++) {
       const r1 = await this.ask(body, text);
-      j = r1.j; usd += r1.usd; f = r1.f; rate = r1.rate;
-      if (!this.noise(f, rate).length) break;
-      console.warn('voz: chiado no trecho, pedindo de novo', tries + 1);
+      j = r1.j; usd += r1.usd;
+      const g = this.squeeze(r1.f, r1.rate), dur = g.length / r1.rate, ratio = text.length < 80 ? 1 : dur / (text.length / 14);
+      const score = Math.abs(Math.log(ratio)) + (this.noise(g, r1.rate).length ? 5 : 0);
+      if (!best || score < best.score) best = { f: g, rate: r1.rate, score };
+      if (ratio >= 0.6 && ratio <= 1.65 && score < 5) break;
+      console.warn('voz: trecho estranho (duração ' + ratio.toFixed(2) + ' do esperado), pedindo de novo', tries + 1);
     }
+    f = best.f; rate = best.rate;
     const bad = this.noise(f, rate);
     if (bad.length) this.mute(f, rate, bad);
     const blob = wavBlob(f, rate), sec = f.length / rate;
@@ -144,11 +149,27 @@ const GemTTS = {
       if (k < nf) {
         let z = 0, sq = 0; const s = k * fl;
         for (let i = s + 1; i < s + fl; i++) { if ((f[i] >= 0) !== (f[i - 1] >= 0)) z++; sq += f[i] * f[i]; }
-        hit = z / fl > 0.33 && Math.sqrt(sq / fl) > 0.12;
+        hit = z / fl > 0.4 && Math.sqrt(sq / fl) > 0.15;
       }
       if (hit && start < 0) start = k;
-      if (!hit && start >= 0) { if (k - start >= 12) out.push([start * fl, k * fl]); start = -1; }
+      if (!hit && start >= 0) { if (k - start >= 15) out.push([start * fl, k * fl]); start = -1; }
     }
+    return out;
+  },
+  // silences longer than 1.6 s become 0.8 s
+  squeeze(f, rate) {
+    const fl = Math.round(rate * 0.02), nf = Math.floor(f.length / fl), keep = Math.round(0.8 / 0.02), quiet = new Uint8Array(nf);
+    for (let k = 0; k < nf; k++) { let sq = 0; for (let i = k * fl; i < (k + 1) * fl; i++) sq += f[i] * f[i]; quiet[k] = Math.sqrt(sq / fl) < 0.008 ? 1 : 0; }
+    const parts = []; let k = 0, last = 0, cut = false;
+    while (k < nf) {
+      if (!quiet[k]) { k++; continue; }
+      let e = k; while (e < nf && quiet[e]) e++;
+      if (e - k > 80 && e < nf) { parts.push(f.subarray(last, (k + keep / 2) * fl)); last = (e - keep / 2) * fl; cut = true; }
+      k = e;
+    }
+    if (!cut) return f;
+    parts.push(f.subarray(last));
+    const out = new Float32Array(parts.reduce((a, p) => a + p.length, 0)); let o = 0; for (const p of parts) { out.set(p, o); o += p.length; }
     return out;
   },
   mute(f, rate, bad) {

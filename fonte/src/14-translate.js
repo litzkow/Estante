@@ -9,6 +9,18 @@ function detectLang(text) {
   const pt = count(['de', 'que', 'não', 'uma', 'os', 'para', 'com', 'ele', 'ela', 'mas', 'se', 'como', 'era', 'você']);
   return en > pt * 1.2 ? 'en' : pt > en * 1.2 ? 'pt' : '';
 }
+// terms fixed per series, as in the published Brazilian edition (the AI translating chapter by chapter must not vary them)
+const SEED_GLOSS = {
+  'duna|pt': {
+    'Reverend Mother': 'Reverenda Madre', 'Reverend Mothers': 'Reverendas Madres', 'Reverend Mother Gaius Helen Mohiam': 'Reverenda Madre Gaius Helen Mohiam',
+    'Padishah Emperor': 'Imperador Padixá', 'Truthsayer': 'Proclamadora da Verdade', 'Spacing Guild': 'Guilda Espacial', 'the Guild': 'a Guilda',
+    'stillsuit': 'trajestilador', 'stillsuits': 'trajestiladores', 'crysknife': 'dagacris', 'crysknives': 'dagacrises', 'thumper': 'martelador', 'thumpers': 'marteladores',
+    'sandworm': 'verme da areia', 'sandworms': 'vermes da areia', 'Water of Life': 'Água da Vida', 'Litany Against Fear': 'Litania contra o Medo',
+    'Great Houses': 'Grandes Casas', 'Duke Leto': 'Duque Leto', 'the Duke': 'o Duque', 'Baron Harkonnen': 'Barão Harkonnen', 'the Baron': 'o Barão',
+    'Lady Jessica': 'Lady Jessica', 'Imperium': 'Império', 'ornithopter': 'ornitóptero', 'ornithopters': 'ornitópteros', 'spice': 'especiaria',
+    'Sietch': 'Sietch', 'Bene Gesserit': 'Bene Gesserit', 'Kwisatz Haderach': 'Kwisatz Haderach', 'Mentat': 'Mentat', 'Fremen': 'Fremen', 'Sardaukar': 'Sardaukar',
+  },
+};
 const Trans = {
   BLOCK: 'p,h1,h2,h3,h4,h5,h6,li,figcaption,blockquote,dt,dd,td,th',
   mode(rec) { return (rec && rec.trMode) || 'orig'; },
@@ -18,7 +30,20 @@ const Trans = {
   name(l) { return ({ en: 'English', pt: 'Brazilian Portuguese (português do Brasil)', es: 'Spanish', fr: 'French', it: 'Italian', de: 'German', ja: 'Japanese', ko: 'Korean', zh: 'Chinese', ru: 'Russian', nl: 'Dutch', pl: 'Polish' })[l] || l || 'English'; },
   blocks(wrap) { return [...wrap.querySelectorAll(this.BLOCK)].filter(e => !e.querySelector(this.BLOCK) && e.textContent.trim().length > 0); },
   key(rec, ch) { return 'tr:' + rec.id + ':' + this.target(rec) + ':' + ch; },
-  async glossary(rec) { return (await DB.get('kv', 'gl:' + rec.id + ':' + this.target(rec)).catch(() => null)) || {}; },
+  seed(rec) { const k = String(rec.series || '').toLowerCase() + '|' + this.target(rec); return SEED_GLOSS[k] || {}; },
+  async glossary(rec) { return Object.assign({}, (await DB.get('kv', 'gl:' + rec.id + ':' + this.target(rec)).catch(() => null)) || {}, this.seed(rec)); },
+  // a term the AI left in the source language (Reverend Mother) is swapped for the decided translation.
+  // Only the fixed terms and the AI's multi-word terms: a single common word could be a real word in the translation.
+  fixTerms(x, gl, rec) {
+    if (!x || !gl) return x;
+    const seed = this.seed(rec), es = Object.entries(gl).filter(([a, b]) => a && b && a !== b && /[A-Za-z]/.test(a) && (seed[a] || /\s/.test(a.trim())) && a.length >= 4)
+      .sort((p, q) => q[0].length - p[0].length);
+    for (const [a, b] of es) {
+      const re = new RegExp('(^|[^A-Za-zÀ-ÿ])' + a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![A-Za-zÀ-ÿ])', a[0] === a[0].toLowerCase() ? 'gi' : 'g');
+      x = x.replace(re, (m, pre) => pre + b);
+    }
+    return x;
+  },
   async translateTexts(rec, texts, onProgress, signal) {
     const out = new Array(texts.length).fill(null);
     let gl = await this.glossary(rec);
@@ -32,7 +57,8 @@ const Trans = {
       const sys = `You are an award-winning literary translator. Translate from ${this.name(this.src(rec))} to ${this.name(this.target(rec))}.
 Rules: keep the meaning, tone, humour, rhythm and style of the original; translate idioms by meaning, never word for word; keep dialogue punctuation natural for the target language (Brazilian Portuguese uses em-dash dialogue when the source does); keep character and place names consistent with the glossary; keep every item as its own item (same count, same order); do not add notes, do not summarise, do not skip anything.
 Book: "${rec.title}"${rec.author ? ' by ' + rec.author : ''}.
-Glossary already decided (source → target), follow it: ${JSON.stringify(gl).slice(0, 3000)}
+Never leave words in the source language: titles, ranks and descriptive names (like "Reverend Mother") are translated; only personal and invented names stay.
+Glossary already decided (source → target), follow it exactly: ${JSON.stringify(Object.fromEntries(Object.entries(gl).filter(([a]) => items.some(x => x.toLowerCase().includes(String(a).toLowerCase()))))).slice(0, 4000)}
 Return JSON: {"t": [translated strings, one per input item], "g": {new important names or recurring terms you decided: source → target}}`;
       let tries = 0;
       while (tries < 2) {
@@ -42,8 +68,8 @@ Return JSON: {"t": [translated strings, one per input item], "g": {new important
           const j = JSON.parse(String(text).replace(/^```(json)?|```$/g, '').trim());
           const arr = Array.isArray(j) ? j : j.t;
           if (Array.isArray(arr) && arr.length === items.length) {
-            b.forEach((i, k) => { out[i] = typeof arr[k] === 'string' && arr[k].trim() ? arr[k] : null; });
-            if (j.g && typeof j.g === 'object') { gl = Object.assign({}, gl, j.g); DB.put('kv', 'gl:' + rec.id + ':' + this.target(rec), gl).catch(() => { }); }
+            if (j.g && typeof j.g === 'object') { gl = Object.assign({}, gl, j.g, this.seed(rec)); DB.put('kv', 'gl:' + rec.id + ':' + this.target(rec), gl).catch(() => { }); }
+            b.forEach((i, k) => { out[i] = typeof arr[k] === 'string' && arr[k].trim() ? this.fixTerms(arr[k], gl, rec) : null; });
             break;
           }
         } catch (e) { if (e.code === 'cancelled' || e.code === 'gem_quota' || e.code === 'gem_key' || e.code === 'no_ai') throw e; }
@@ -105,8 +131,9 @@ Return JSON: {"t": [translated strings, one per input item], "g": {new important
       } catch (e) { busy(null); toast(AI.errText(e)); if (!prev) return wrap; tr = prev; }
       busy(null);
     }
+    const gl = await this.glossary(rec);
     bl.forEach((e, i) => {
-      const x = tr[i];
+      const x = this.fixTerms(tr[i], gl, rec);
       if (!x) { e.classList.add('tr-miss'); e.setAttribute('data-miss', t('trMissing')); return; }
       if (mode === 'tr') { e.textContent = x; e.setAttribute('lang', this.target(rec)); }
       else {
