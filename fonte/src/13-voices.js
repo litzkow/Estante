@@ -132,7 +132,11 @@ const NeuralPlayer = {
       if (lang !== this.lang || !voice) voice = await this.voiceFor(lang);
       const k = this.key(c, voice);
       let b = await DB.get('kv', k).catch(() => null);
-      if (b && Voices.engine() === 'gemini' && await GemTTS.badBlob(b)) { DB.del('kv', k).catch(() => { }); b = null; }
+      if (b && Voices.engine() === 'gemini' && !(this.ok || (this.ok = new Set())).has(k)) {
+        const fx = await GemTTS.fixBlob(b);
+        if (fx === 'bad') { DB.del('kv', k).catch(() => { }); b = null; }
+        else { if (fx) { b = fx; DB.put('kv', k, b).catch(() => { }); } this.ok.add(k); }
+      }
       if (!b) { b = await Voices.synth(c.t, voice, lang, show ? pc => TTS.loading(pc) : null); DB.put('kv', k, b).then(() => { if (Voices.engine() === 'gemini') GemTTS.remember(k, b.size); }).catch(() => { }); }
       return b;
     })();
@@ -145,6 +149,24 @@ const NeuralPlayer = {
     this.init();
     const tok = ++this.token; this.voice = voice; this.lang = lang;
     this.k = Math.max(0, this.chunks.findIndex(c => c.last >= fromSeg));
+    // where the voice stopped last time: the exact passage and second (unless you moved the page yourself since)
+    this.resumeAt = 0;
+    const pos = this.livePos();
+    if (pos && pos.at > (Book.manualAt || 0) && voice) {
+      for (let d = 0; d < this.chunks.length; d++) for (const j of [this.k + d, this.k - d]) {
+        const c = this.chunks[j]; if (!c || this.resumeAt) continue;
+        if (this.key(c, voice) === pos.k) { this.k = j; this.resumeAt = Math.max(0, pos.t - 3); }
+      }
+      // the passages changed (another voice, other passage sizes): go by the sentence itself
+      if (!this.resumeAt && pos.s != null) {
+        const si = TTS.segs.findIndex(g => g.s <= pos.s && pos.s < g.e + 1), j = si < 0 ? -1 : this.chunks.findIndex(c => c.first <= si && si <= c.last);
+        if (j >= 0) {
+          const c = this.chunks[j]; let before = 0, tot = 0;
+          for (let i = c.first; i <= c.last; i++) { const n = (TTS.segs[i] || { t: '' }).t.length + 1; if (i < si) before += n; tot += n; }
+          this.k = j; this.resumeFrac = tot ? before / tot : 0;
+        }
+      }
+    }
     await this.start(tok);
   },
   async start(tok) {
@@ -164,8 +186,14 @@ const NeuralPlayer = {
     if (wasAhead && this.k > 0 && Date.now() - waitFrom > 2500 && ++this.behind === 2 && !this.toldBehind) { this.toldBehind = true; toast(t('vozBehind'), 7000); }
     if (tok !== this.token || !TTS.playing) return;
     const u = URL.createObjectURL(b); this.urls.push(u); if (this.urls.length > 6) URL.revokeObjectURL(this.urls.shift());
-    const a = this.audio; this.silent = false; a.src = u; a.playbackRate = S.ttsRate || 1;
-    try { await a.play(); NeuralPlayer.unlocked = true; } catch (e) { TTS.pause(); if (e && e.name === 'NotAllowedError') toast(t('tapToPlay'), 5000); return; }
+    const a = this.audio; this.silent = false; a.ontimeupdate = null; a.src = u; a.playbackRate = S.ttsRate || 1;
+    let at = this.resumeAt; this.resumeAt = 0; const frac = this.resumeFrac; this.resumeFrac = 0;
+    try {
+      if (frac > 0) { await new Promise(r => { if (a.readyState >= 1) r(); else { a.addEventListener('loadedmetadata', r, { once: true }); setTimeout(r, 3000); } }); if (a.duration > 0) at = Math.max(0, frac * a.duration - 2); }
+      if (at > 0) { await new Promise(r => { if (a.readyState >= 1) r(); else { a.addEventListener('loadedmetadata', r, { once: true }); setTimeout(r, 3000); } }); try { a.currentTime = at; } catch (e) { } }
+      await a.play(); NeuralPlayer.unlocked = true;
+    } catch (e) { TTS.pause(); if (e && e.name === 'NotAllowedError') toast(t('tapToPlay'), 5000); return; }
+    this.posAt = 0; a.ontimeupdate = () => this.liveTick(c);
     this.meta();
     // generate the next passages while this one plays (one at a time: the phone does the work)
     for (let j = 1; j <= 6; j++) { if (this.k + j < this.chunks.length) { try { await this.get(this.k + j, this.voice, this.lang); } catch (e) { break; } } if (tok !== this.token) return; }
@@ -208,7 +236,7 @@ const NeuralPlayer = {
     catch (e) { this.lastErr = 'download ' + (e && e.message); TTS.loading(null); if (tok === this.token) TTS.fail(new Error(t('abNet'))); return; }
     TTS.loading(null);
     if (tok !== this.token || !TTS.playing) return;
-    this.ab = Object.assign({}, m, { ch, sync: !m.len || m.len === (Book.rootText || '').length || (m.times.length > 0 && m.times[m.times.length - 1][1] === TTS.segs.length - 1), volta: volta ? Math.max(0, volta.t - 10) : 0 });
+    this.ab = Object.assign({}, m, { ch, sync: !m.len || m.len === (Book.rootText || '').length || (m.times.length > 0 && m.times[m.times.length - 1][1] === TTS.segs.length - 1), volta: volta ? Math.max(0, volta.t - 3) : 0 });
     // music: before the narrator (only when the chapter starts from the beginning) and after the last sentence; never under the voice
     if (S.abMusic !== false) {
       const [ini, fim] = await musica;
@@ -226,7 +254,7 @@ const NeuralPlayer = {
     const m = this.ab, rec = Book.rec, voice = this.voice, ch = m.ch; this.abPhase = 'main';
     const a = this.audio; a.ontimeupdate = null; this.silent = false; a.src = m.url; a.playbackRate = S.ttsRate || 1;
     let st = 0; if (this.ab.sync && fromSeg > 0) { const x = m.times.find(x => x[1] >= fromSeg); if (x) st = x[0]; }
-    if (m.volta) st = m.volta; // continue 10 s before where you stopped
+    if (m.volta) st = m.volta; // continue 3 s before where you stopped
     this.posAt = 0;
     try {
       if (st) { await new Promise(r => { if (a.readyState >= 1) r(); else a.addEventListener('loadedmetadata', r, { once: true }); }); a.currentTime = st; }
@@ -241,7 +269,7 @@ const NeuralPlayer = {
     const A = this.ab; if (!A || this.abPhase !== 'main') return;
     const ct = this.audio.currentTime;
     // remember the exact spot every few seconds (works even when the text can't follow the voice)
-    if (Date.now() - (this.posAt || 0) > 4000 && ct > 1) { this.posAt = Date.now(); AudioBook.savePos(Book.rec, this.voice, A.ch, ct, Book.curOff || 0); }
+    if (Date.now() - (this.posAt || 0) > 2000 && ct > 1) { this.posAt = Date.now(); AudioBook.savePos(Book.rec, this.voice, A.ch, ct, Book.curOff || 0); }
     if (!A.sync || !A.times.length) return; let lo = 0, hi = A.times.length - 1;
     while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (A.times[mid][0] <= ct) lo = mid; else hi = mid - 1; }
     const si = A.times[lo][1];
@@ -260,7 +288,32 @@ const NeuralPlayer = {
     if (this.ab && this.abPhase !== 'main') { if (d > 0) this.next(); return; } // skip the music
     if (this.ab) { const a = this.audio; a.currentTime = clamp(a.currentTime + d * 15, 0, Math.max(0, (a.duration || this.ab.dur || 0) - 0.5)); return; }
     this.k = clamp(this.k + d, 0, Math.max(0, this.chunks.length - 1)); if (this.long && this.k < this.long.from) { this.long = null; this.audio.ontimeupdate = null; } if (TTS.playing) this.start(++this.token); else { const c = this.chunks[this.k]; if (c) { TTS.i = c.first; TTS.follow(c); } } },
-  pause() { this.token++; if (this.audio) this.audio.pause(); if (this.ab && this.abPhase === 'main' && this.audio.currentTime > 1) AudioBook.savePos(Book.rec, this.voice, this.ab.ch, this.audio.currentTime, Book.curOff || 0); },
+  // live voice: which sentence is being read (by how far into the passage we are) and where to come back to
+  livePosKey() { const r = Book.rec; return r ? 'livepos:' + AudioBook.key(r) + '|' + Book.ch : ''; },
+  livePos() { try { return JSON.parse(localStorage.getItem(this.livePosKey()) || 'null'); } catch (e) { return null; } },
+  saveLive(c) {
+    const a = this.audio; if (!a || !c || this.ab || this.long || !this.voice || !(a.currentTime > 0)) return;
+    const seg = TTS.segs[TTS.i] || TTS.segs[c.first];
+    try { localStorage.setItem(this.livePosKey(), JSON.stringify({ k: this.key(c, this.voice), t: Math.round(a.currentTime * 10) / 10, s: seg ? seg.s : null, at: Date.now() })); } catch (e) { }
+    // the book's reading place follows the voice too, even with the screen locked (opening the book later lands on this sentence)
+    if (seg && Book.rec && Book.rootText) {
+      try {
+        const off = seg.s; Book.curOff = off;
+        Book.rec.pos = { ch: Book.ch, off, frac: Book.pages ? Book.pageOfOffset(off) / Book.pages : 0, anchor: Book.rootText.slice(off, off + 64), tr: Trans.mode(Book.rec) };
+        Book.rec.posAt = Date.now(); Resume.save(Book.rec);
+      } catch (e) { }
+    }
+  },
+  liveTick(c) {
+    const a = this.audio; if (this.ab || this.long || this.chunks[this.k] !== c) return;
+    if (Date.now() - (this.posAt || 0) > 2000) { this.posAt = Date.now(); this.saveLive(c); }
+    const dur = a.duration; if (!(dur > 0)) return;
+    let tot = 0; for (let i = c.first; i <= c.last; i++) tot += (TTS.segs[i] || { t: '' }).t.length + 1;
+    let want = a.currentTime / dur * tot, si = c.first;
+    for (let i = c.first; i <= c.last; i++) { want -= (TTS.segs[i] || { t: '' }).t.length + 1; if (want < 0) { si = i; break; } si = i; }
+    if (si !== TTS.i) { TTS.i = si; if (document.visibilityState === 'visible') TTS.follow(); }
+  },
+  pause() { this.token++; if (this.audio) this.audio.pause(); if (!this.ab) this.saveLive(this.chunks[this.k]); if (this.ab && this.abPhase === 'main' && this.audio.currentTime > 1) AudioBook.savePos(Book.rec, this.voice, this.ab.ch, this.audio.currentTime, Book.curOff || 0); },
   resume() { if (this.long && this.audio.src !== this.long.url) return false; if (this.audio && this.audio.src && this.audio.currentTime > 0 && !this.audio.ended) { this.audio.play().catch(() => { }); this.meta(); return true; } return false; },
   stop() { this.token++; this.ab = null; this.abPhase = 'main'; if (this.audio) { this.audio.pause(); this.audio.ontimeupdate = null; this.audio.removeAttribute('src'); } this.ahead.clear(); if (this.long) { URL.revokeObjectURL(this.long.url); this.long = null; } },
   rate(r) { if (this.audio) this.audio.playbackRate = r; },

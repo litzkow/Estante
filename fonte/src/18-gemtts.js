@@ -111,9 +111,21 @@ const GemTTS = {
     if (!part) throw new Error(t('gemEmpty'));
     const raw = Uint8Array.from(atob(part.inlineData.data), c => c.charCodeAt(0));
     // every passage comes back at the same loudness, so a new passage never sounds like a different voice
+    // Google's WAV carries a signature block (C2PA) AFTER the sound: only the 'data' part is audio.
+    // Reading to the end of the file turned that block into a loud burst of static at the end of every passage.
     const isWav = raw[0] === 0x52 && raw[1] === 0x49 && raw[2] === 0x46 && raw[3] === 0x46;
-    const rate = isWav ? (new DataView(raw.buffer).getUint32(24, true) || 24000) : +((part.inlineData.mimeType || '').match(/rate=(\d+)/) || [0, 24000])[1];
-    const off = isWav ? 44 : 0, i16 = new Int16Array(raw.buffer.slice(off, off + ((raw.length - off) >> 1) * 2));
+    let rate = +((part.inlineData.mimeType || '').match(/rate=(\d+)/) || [0, 24000])[1], off = 0, len = raw.length;
+    if (isWav) {
+      const dv = new DataView(raw.buffer); let o = 12; len = 0;
+      while (o + 8 <= raw.length) {
+        const id = String.fromCharCode(raw[o], raw[o + 1], raw[o + 2], raw[o + 3]), sz = dv.getUint32(o + 4, true);
+        if (id === 'fmt ') rate = dv.getUint32(o + 12, true) || 24000;
+        if (id === 'data') { off = o + 8; len = Math.min(sz, raw.length - off); break; }
+        o += 8 + sz + (sz & 1);
+      }
+      if (!off) { off = 44; len = raw.length - 44; }
+    }
+    const i16 = new Int16Array(raw.buffer.slice(off, off + (len >> 1) * 2));
     const f = new Float32Array(i16.length); let sq = 0, n = 0;
     for (let i = 0; i < i16.length; i++) { const v = i16[i] / 32768; f[i] = v; if (Math.abs(v) > 0.01) { sq += v * v; n++; } }
     const rms = n ? Math.sqrt(sq / n) : 0, gain = rms > 0 ? Math.min(3, 0.12 / rms) : 1;
@@ -145,14 +157,27 @@ const GemTTS = {
       const g = i < a ? (a - i) / fade : i >= b ? (i - b) / fade : 0; f[i] *= Math.min(1, g);
     }
   },
-  // audio already kept on the phone: if it has a burst of static, it is thrown away and made again
-  async badBlob(blob) {
+  // audio already kept on the phone: the static burst at its end (from the old reading) is cut off, free, without asking Google again.
+  // Returns the fixed audio, 'bad' if it has static in the middle (made again), or null when it is fine.
+  async fixBlob(blob) {
     try {
-      const buf = await blob.arrayBuffer(); if (buf.byteLength < 48) return false;
+      const buf = await blob.arrayBuffer(); if (buf.byteLength < 48) return null;
       const dv = new DataView(buf), rate = dv.getUint32(24, true) || 24000, n = (buf.byteLength - 44) >> 1, f = new Float32Array(n);
       for (let i = 0; i < n; i++) f[i] = dv.getInt16(44 + i * 2, true) / 32768;
-      return this.noise(f, rate).length > 0;
-    } catch (e) { return false; }
+      // the tail: from the last 0.6 s, find where loud noise starts (20 ms frames) and cut there
+      // (the voice always ends in a moment of silence; the burst jumps in right after it, far louder than speech)
+      const fl = Math.round(rate * 0.02); let cut = -1, prev = 1;
+      for (let s0 = Math.max(0, n - Math.round(rate * 0.6)); s0 + fl <= n; s0 += fl) {
+        let sq = 0; for (let i = s0; i < s0 + fl; i++) sq += f[i] * f[i];
+        const r = Math.sqrt(sq / fl);
+        if (r > 0.2 && prev < 0.05) { cut = s0; break; }
+        prev = r;
+      }
+      let g = f, fixed = false;
+      if (cut >= 0) { g = f.slice(0, cut); fixed = true; }
+      if (this.noise(g, rate).length) return 'bad';
+      return fixed ? wavBlob(g, rate) : null;
+    } catch (e) { return null; }
   },
   // translation and other text AI also go into the same monthly count (estimated from the tokens Google reports)
   addText(u) {

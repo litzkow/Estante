@@ -100,7 +100,7 @@ const AudioBook = {
     onProg && onProg(n, v.chapters.length); return n;
   },
   posKey(rec, voice, ch) { return 'abpos:' + this.key(rec) + '|' + voice + '|' + ch; },
-  savePos(rec, voice, ch, t, off) { try { localStorage.setItem(this.posKey(rec, voice, ch), JSON.stringify({ t: Math.round(t), off, at: Date.now() })); } catch (e) { } },
+  savePos(rec, voice, ch, t, off) { try { localStorage.setItem(this.posKey(rec, voice, ch), JSON.stringify({ t: Math.round(t * 10) / 10, off, at: Date.now() })); } catch (e) { } },
   getPos(rec, voice, ch) { try { return JSON.parse(localStorage.getItem(this.posKey(rec, voice, ch)) || 'null'); } catch (e) { return null; } },
   clearPos(rec, voice, ch) { try { localStorage.removeItem(this.posKey(rec, voice, ch)); } catch (e) { } },
   // the next chapter is fetched while this one plays, so the change is instant (even with the screen locked)

@@ -203,6 +203,7 @@ const TTS = {
     let blob = null;
     try {
       blob = await DB.get('kv', key);
+      if (blob && gem) { const fx = await GemTTS.fixBlob(blob); if (fx === 'bad') blob = null; else if (fx) { blob = fx; DB.put('kv', key, blob).catch(() => { }); } }
       if (!blob) {
         blob = gem ? await GemTTS.synth(text, GemTTS.voiceNow(), lang) : await Voices.synth(text, await NeuralPlayer.voiceFor(lang), lang);
         if (blob) DB.put('kv', key, blob).catch(() => { });
@@ -503,6 +504,11 @@ const TTS = {
     // chapter name up top: tap to change chapter (like Audible / Apple Books)
     const h1 = $('#b-h1'); h1.classList.add('chbtn'); h1.onclick = e => { e.stopPropagation(); this.chapters(); };
     const bt = $('#b-title'); bt.onclick = () => this.chapters();
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && this.playing) { this.keepAwake(true); if (!speechSynthesis.speaking) this.speak(); } });
+    document.addEventListener('visibilitychange', () => {
+      // listening with the screen locked: the page didn't turn; bring the text to the sentence being read now
+      if (document.visibilityState === 'visible' && this.open && this.engineAudio()) { try { this.follow(); } catch (e) { } if (this.playing) this.keepAwake(true); return; }
+      if (document.visibilityState === 'hidden' && this.open && this.engineAudio() && !NeuralPlayer.ab) NeuralPlayer.saveLive(NeuralPlayer.chunks[NeuralPlayer.k]);
+      if (document.visibilityState === 'visible' && this.playing) { this.keepAwake(true); if (!speechSynthesis.speaking) this.speak(); }
+    });
   },
 };
