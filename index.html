@@ -5551,14 +5551,14 @@ const TTS = {
   // the chapter announcement made ahead, so the turn to the next chapter never waits
   async annPrep(text) {
     if (!text || S.ttsAnnounce === false || Voices.engine() !== 'gemini' || !S.gemKey) return;
-    const key = 'ann:gemini:' + GemTTS.voiceNow() + ':' + text;
+    const key = 'ann:gemini:' + GemTTS.voiceNow() + ':' + GemTTS.VER + ':' + text;
     if (await DB.get('kv', key).catch(() => null)) return;
     const blob = await GemTTS.synth(text, GemTTS.voiceNow(), this.lang()); if (blob) await DB.put('kv', key, blob).catch(() => { });
   },
   async announce(text) {
     if (!text || S.ttsAnnounce === false) return;
     const lang = this.lang(), eng = Voices.engine(), gem = eng === 'gemini' && S.gemKey;
-    const key = 'ann:' + eng + ':' + (gem ? GemTTS.voiceNow() : '') + ':' + text;
+    const key = 'ann:' + eng + ':' + (gem ? GemTTS.voiceNow() + ':' + GemTTS.VER : '') + ':' + text;
     let blob = null;
     try {
       blob = await DB.get('kv', key);
@@ -6397,7 +6397,8 @@ const NeuralPlayer = {
     if (!this.vcache[k]) { const v = Voices.current(lang, await Voices.list(lang)); this.vcache[k] = v ? v.id : null; }
     return this.vcache[k];
   },
-  key(c, voice) { let h = 0; const s = voice + '|' + c.t; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return 'au:' + Voices.engine() + ':' + h; },
+  // AI voice: the version of the narrator's instructions is part of the key, so a new version makes every passage again
+  key(c, voice) { let h = 0; const s = voice + '|' + (Voices.engine() === 'gemini' ? GemTTS.VER + '|' : '') + c.t; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return 'au:' + Voices.engine() + ':' + h; },
   async get(i, voice, lang, show) {
     const c = this.chunks[i]; if (!c) return null;
     if (this.ahead.has(i)) return this.ahead.get(i);
@@ -7458,6 +7459,7 @@ const FEMALE_NAMES = new Set(('hannah grace sabrina allie summer brenna demi tay
   'hermione luna ginny mikasa elizabeth bella alice clara beatriz helena mariana camila larissa karina paula amanda').split(' '));
 const GemTTS = {
   MODEL: 'gemini-3.8-flash-tts',
+  VER: 'n1', // narrador único (01/12/2026)
   // Google's price for this model (per 1M tokens): promo until 31 Dec 2026, doubles on 1 Jan 2027. Audio = 25 tokens per second.
   price() { return Date.now() < Date.UTC(2027, 0, 1) ? { in: 0.5, out: 9 } : { in: 1, out: 18 }; },
   perHour() { return 90000 * this.price().out / 1e6; },

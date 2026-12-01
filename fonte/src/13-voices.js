@@ -204,7 +204,8 @@ const NeuralPlayer = {
     if (!this.vcache[k]) { const v = Voices.current(lang, await Voices.list(lang)); this.vcache[k] = v ? v.id : null; }
     return this.vcache[k];
   },
-  key(c, voice) { let h = 0; const s = voice + '|' + c.t; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return 'au:' + Voices.engine() + ':' + h; },
+  // AI voice: the version of the narrator's instructions is part of the key, so a new version makes every passage again
+  key(c, voice) { let h = 0; const s = voice + '|' + (Voices.engine() === 'gemini' ? GemTTS.VER + '|' : '') + c.t; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return 'au:' + Voices.engine() + ':' + h; },
   async get(i, voice, lang, show) {
     const c = this.chunks[i]; if (!c) return null;
     if (this.ahead.has(i)) return this.ahead.get(i);

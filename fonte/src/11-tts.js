@@ -207,14 +207,14 @@ const TTS = {
   // the chapter announcement made ahead, so the turn to the next chapter never waits
   async annPrep(text) {
     if (!text || S.ttsAnnounce === false || Voices.engine() !== 'gemini' || !S.gemKey) return;
-    const key = 'ann:gemini:' + GemTTS.voiceNow() + ':' + text;
+    const key = 'ann:gemini:' + GemTTS.voiceNow() + ':' + GemTTS.VER + ':' + text;
     if (await DB.get('kv', key).catch(() => null)) return;
     const blob = await GemTTS.synth(text, GemTTS.voiceNow(), this.lang()); if (blob) await DB.put('kv', key, blob).catch(() => { });
   },
   async announce(text) {
     if (!text || S.ttsAnnounce === false) return;
     const lang = this.lang(), eng = Voices.engine(), gem = eng === 'gemini' && S.gemKey;
-    const key = 'ann:' + eng + ':' + (gem ? GemTTS.voiceNow() : '') + ':' + text;
+    const key = 'ann:' + eng + ':' + (gem ? GemTTS.voiceNow() + ':' + GemTTS.VER : '') + ':' + text;
     let blob = null;
     try {
       blob = await DB.get('kv', key);

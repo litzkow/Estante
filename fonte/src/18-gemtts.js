@@ -11,6 +11,7 @@ const FEMALE_NAMES = new Set(('hannah grace sabrina allie summer brenna demi tay
   'hermione luna ginny mikasa elizabeth bella alice clara beatriz helena mariana camila larissa karina paula amanda').split(' '));
 const GemTTS = {
   MODEL: 'gemini-3.8-flash-tts',
+  VER: 'n1', // narrador único (01/12/2026)
   // Google's price for this model (per 1M tokens): promo until 31 Dec 2026, doubles on 1 Jan 2027. Audio = 25 tokens per second.
   price() { return Date.now() < Date.UTC(2027, 0, 1) ? { in: 0.5, out: 9 } : { in: 1, out: 18 }; },
   perHour() { return 90000 * this.price().out / 1e6; },
