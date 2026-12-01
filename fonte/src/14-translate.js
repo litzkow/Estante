@@ -14,7 +14,8 @@ const Trans = {
   mode(rec) { return (rec && rec.trMode) || 'orig'; },
   src(rec) { return (rec.lang || '').slice(0, 2) || rec.srcLang || 'en'; },
   target(rec) { return rec.trTo || (this.src(rec) === 'en' ? 'pt' : 'en'); },
-  name(l) { return l === 'en' ? 'English' : 'Brazilian Portuguese (português do Brasil)'; },
+  // every source language by its own name (a Spanish book was being sent as "from Portuguese")
+  name(l) { return ({ en: 'English', pt: 'Brazilian Portuguese (português do Brasil)', es: 'Spanish', fr: 'French', it: 'Italian', de: 'German', ja: 'Japanese', ko: 'Korean', zh: 'Chinese', ru: 'Russian', nl: 'Dutch', pl: 'Polish' })[l] || l || 'English'; },
   blocks(wrap) { return [...wrap.querySelectorAll(this.BLOCK)].filter(e => !e.querySelector(this.BLOCK) && e.textContent.trim().length > 0); },
   key(rec, ch) { return 'tr:' + rec.id + ':' + this.target(rec) + ':' + ch; },
   async glossary(rec) { return (await DB.get('kv', 'gl:' + rec.id + ':' + this.target(rec)).catch(() => null)) || {}; },
