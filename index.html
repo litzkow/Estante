@@ -6308,21 +6308,46 @@ const NeuralPlayer = {
   },
   // passages of whole sentences, up to ~220 characters, never mixing languages (the voice model reads short input fully)
   build() {
-    this.chunks = this.chunkify(TTS.segs);
+    this.chunks = (Voices.engine() === 'gemini' && this.fromLay(Book.ch, TTS.segs)) || this.chunkify(TTS.segs);
     this.ahead.clear(); for (const u of this.urls) URL.revokeObjectURL(u); this.urls = [];
     if (this.long) { URL.revokeObjectURL(this.long.url); this.long = null; if (this.audio) this.audio.ontimeupdate = null; }
   },
-  chunkify(segs) {
-    const chunks = []; let cur = null;
+  // startAt: where you are starting to listen in the middle of a chapter; a short passage starts exactly there, so the voice begins in seconds
+  chunkify(segs, startAt = 0) {
+    const chunks = []; let cur = null, from = -1;
     const gem = Voices.engine() === 'gemini';
     // the chapter title (first line) is a passage of its own, so the spoken announcement can replace it
     const head = segs[0] && TTS.isHeadSeg(segs[0].t);
     segs.forEach((s, i) => {
-      const lim = !gem ? 220 : chunks.length <= (head ? 2 : 1) ? 450 : 2000; // AI passages of about 2 minutes: fewer requests (Google limits them per minute), not so long that the voice drifts
+      if (startAt > 0 && i === startAt) { cur = null; from = chunks.length; }
+      const short = chunks.length <= (head ? 2 : 1) || (from >= 0 && chunks.length <= from + 1);
+      const lim = !gem ? 220 : short ? 450 : 2000; // AI passages of about 2 minutes: fewer requests (Google limits them per minute), not so long that the voice drifts
       if (cur && !(head && cur.first === 0) && cur.lang === s.lang && cur.t.length + s.t.length < lim && s.s - cur.e < 4) { cur.t += ' ' + s.t; cur.e = s.e; cur.last = i; }
       else { cur = { s: s.s, e: s.e, t: s.t, first: i, last: i, lang: s.lang }; chunks.push(cur); }
     });
     return chunks;
+  },
+  // the passages of a chapter, once decided, are kept: coming back later finds the same passages (already made, nothing to pay or wait)
+  layKey(ch, n) { return Book.rec ? 'lay:' + AudioBook.key(Book.rec) + '|' + ch + '|' + n : ''; },
+  saveLay(ch, segs, chunks) { try { localStorage.setItem(this.layKey(ch, segs.length), JSON.stringify(chunks.map(c => [c.first, c.last]))); } catch (e) { } },
+  fromLay(ch, segs) {
+    let lay = null; try { lay = JSON.parse(localStorage.getItem(this.layKey(ch, segs.length)) || 'null'); } catch (e) { }
+    if (!Array.isArray(lay) || !lay.length) return null;
+    let nx = 0; for (const [f, l] of lay) { if (f !== nx || l < f || !segs[l]) return null; nx = l + 1; } if (nx !== segs.length) return null;
+    return lay.map(([f, l]) => ({ s: segs[f].s, e: segs[l].e, t: segs.slice(f, l + 1).map(x => x.t).join(' '), first: f, last: l, lang: segs[f].lang }));
+  },
+  // before playing: the saved passages; or, the first time, a short passage right where you start (with ~15 s of recap)
+  async layout(fromSeg, voice) {
+    const segs = TTS.segs, ch = Book.ch; if (!segs.length) return;
+    const saved = this.fromLay(ch, segs); if (saved) { this.chunks = saved; this.ahead.clear(); return; }
+    let at = fromSeg || 0;
+    const pos = this.livePos();
+    if (pos && pos.s != null && pos.at > (Book.manualAt || 0)) { const si = segs.findIndex(g => g.s <= pos.s && pos.s < g.e + 1); if (si >= 0) at = si; }
+    for (let back = 0; at > 0 && back < 210; ) { at--; back += segs[at].t.length + 1; } // ~15 s before
+    const def = this.chunkify(segs, 0), j = def.findIndex(c => c.first <= at && at <= c.last);
+    const have = j >= 0 && voice && await DB.get('kv', this.key(def[j], voice)).catch(() => null);
+    this.chunks = have || at === 0 || (j >= 0 && def[j].first === at) ? def : this.chunkify(segs, at);
+    this.ahead.clear(); this.saveLay(ch, segs, this.chunks);
   },
   // AI voice: the whole chapter is made ahead while you listen, and then the next chapter (its translation first, if needed),
   // so the narration never has to wait for Google in the middle of the story
@@ -6345,7 +6370,8 @@ const NeuralPlayer = {
     if (Trans.mode(rec) !== 'orig') { Trans.ahead(rec, ch); const pend = Trans.pending.get(Trans.key(rec, ch)); if (pend) await pend; }
     if (Book.rec !== rec) return;
     let node = await Book.data.chapter(ch); node = await Trans.apply(node, ch, rec);
-    const segs = TTS.segsFor(node, node.textContent || ''), chunks = this.chunkify(segs);
+    const segs = TTS.segsFor(node, node.textContent || ''), chunks = this.fromLay(ch, segs) || this.chunkify(segs);
+    this.saveLay(ch, segs, chunks);
     // cached under the same voice id the player uses (usually g:auto), made with the voice this chapter gets (two narrators: by its first line)
     const voice = this.voice || 'g:auto', speak = voice === 'g:auto' ? 'g:' + GemTTS.voiceNow(el('div', {}, node)) : voice;
     await TTS.annPrep(TTS.annText(ch, 'start')).catch(() => { });
@@ -6391,6 +6417,7 @@ const NeuralPlayer = {
     this.ab = null;
     this.init();
     const tok = ++this.token; this.voice = voice; this.lang = lang;
+    if (Voices.engine() === 'gemini') { await this.layout(fromSeg, voice); if (tok !== this.token) return; }
     this.k = Math.max(0, this.chunks.findIndex(c => c.last >= fromSeg));
     // where the voice stopped last time: the exact passage and second (unless you moved the page yourself since)
     this.resumeAt = 0;
@@ -6404,6 +6431,9 @@ const NeuralPlayer = {
           else { this.k = j - 1; this.resumeFromEnd = 15 - pos.t; this.resumeAt = 0.01; }
         }
       }
+      // going back into the passage before only if it is already made (never wait for Google just for the recap)
+      if (this.resumeFromEnd && !(await DB.get('kv', this.key(this.chunks[this.k], voice)).catch(() => null))) { this.k++; this.resumeFromEnd = 0; this.resumeAt = 0.01; }
+      if (tok !== this.token) return;
       // the passages changed (another voice, other passage sizes): go by the sentence itself
       if (!this.resumeAt && pos.s != null) {
         const si = TTS.segs.findIndex(g => g.s <= pos.s && pos.s < g.e + 1), j = si < 0 ? -1 : this.chunks.findIndex(c => c.first <= si && si <= c.last);
