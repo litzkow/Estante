@@ -178,9 +178,11 @@ darkMQ.addEventListener && darkMQ.addEventListener('change', () => { if (S.theme
 const Starter = {
   base: /github\.io$/.test(location.hostname) ? 'livros/' : 'https://litzkow.github.io/Estante/livros/',
   async run() {
+    if (!DB.ok || DB.readFail) return;
     let cat;
     try { cat = await (await fetch(this.base + 'catalogo.json', { cache: 'no-cache' })).json(); } catch (e) { return; }
     await this.tag(cat);
+    if (DB.readFail) return;
     const got = new Set(S.starterGot || []);
     const todo = cat.filter(x => !x.remove && !got.has(x.file));
     if (!todo.length) return;

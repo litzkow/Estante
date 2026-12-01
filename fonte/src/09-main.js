@@ -89,7 +89,7 @@ async function settingsSheet() {
           Sync.ready ? wToggle(t('syncOn'), t('syncSub'), S.sync, v => { setS('sync', v); Lib.render(); }) : el('div', { class: 'banner' }, icon('cloud'), el('div', { text: t('syncUnavailable') }))),
         wGroup('Claude', el('div', { class: 'banner' }, icon('sparkle'), el('div', { text: AI.on ? t('aiAvailable') : t('aiUnavailable') }))),
         wGroup(t('storage'),
-          el('div', { class: 'banner' }, icon('info'), el('div', { text: (DB.ok ? t('storageLocal') : t('memOnly')) + (est && est.usage ? ' ' + t('storageUsed', { u: fmtSize(est.usage) }) : '') })),
+          el('div', { class: 'banner' }, icon('info'), el('div', { text: (DB.ok && !DB.readFail ? t('storageLocal') : t('dbLost')) + (est && est.usage ? ' ' + t('storageUsed', { u: fmtSize(est.usage) }) : '') })),
           el('button', { class: 'btn block', style: { marginTop: '6px' }, onclick: async () => { const all = await DB.all('books'); for (const x of all) { await DB.delPrefix('kv', 'pn:' + x.id + ':'); await DB.delPrefix('kv', 'th:' + x.id + ':'); } toast(t('cacheCleared')); } }, icon('trash'), t('clearCache'))),
         wGroup(t('howTo'), el('div', { class: 'list' },
           ...[['hand', t('help1')], ['panels', t('help2')], ['zoomIn', t('help3')], ['type', t('help4')], ['cloud', t('help6')]].map(([ic, tx]) => el('div', { class: 'li', style: { display: 'flex', gap: '12px', padding: '11px 2px', borderBottom: '1px solid var(--line)', fontSize: '14px', lineHeight: 1.45 } }, icon(ic), el('div', { class: 'lt', text: tx }))))),
@@ -143,7 +143,7 @@ const App = {
     // stop iOS page zoom gestures inside readers
     document.addEventListener('gesturestart', e => e.preventDefault());
     // save on hide
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveRecSoon.flush(); });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveRecSoon.flush(); else if (DB.readFail && this.view === 'v-lib') Lib.render(); });
     addEventListener('pagehide', () => saveRecSoon.flush());
     await Goal.init();
     Lib.animNext = true;

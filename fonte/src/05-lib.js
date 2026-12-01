@@ -97,7 +97,8 @@ const Lib = {
     this.books = (await DB.all('books')).filter(b => !b.hidden && !(Family.incoming.size && (Family.incoming.has(Family.safe(b.fname || '')) || (b.fileOf && Family.incoming.has(Family.safe(b.fname || ''))))));
     // banner
     const ban = $('#l-banner'); ban.replaceChildren();
-    if (!DB.ok || this.memOnly) ban.append(el('div', { class: 'banner' }, icon('info'), el('div', { text: t('memOnly') })));
+    if (!DB.ok || DB.readFail) ban.append(el('div', { class: 'banner' }, icon('info'), el('div', { text: t('dbLost') }), el('button', { class: 'btn', text: t('dbRetry'), onclick: () => location.reload() })));
+    else if (this.memOnly) ban.append(el('div', { class: 'banner' }, icon('info'), el('div', { text: t('memOnly') })));
     // greeting + daily goal
     $('#l-greet').textContent = greeting() + (this.books.length ? ' · ' + t('nItems').replace('{n}', this.books.length) : '');
     $('#l-today').replaceChildren(this.books.length && S.showGoal ? Goal.widget() : '');

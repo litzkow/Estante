@@ -167,6 +167,8 @@ const Family = {
   // new files from the family library → this phone
   async sync(quiet) {
     if (!this.on || this.syncing) return;
+    // the saved shelf could not be read: never download everything again into memory (that is what made the shelf look empty)
+    if (!DB.ok || DB.readFail) return;
     this.syncing = true;
     try {
       const remote = await this.list();
@@ -181,6 +183,7 @@ const Family = {
       const gone = new Set((cat || []).filter(x => x.remove).map(x => this.safe(x.file)));
       if (gone.size) { const all = await DB.all('books'); for (const b of all.filter(b => gone.has(this.safe(b.fname || '')))) for (const d of all.filter(d => d.id === b.id || d.fileOf === b.id)) { await DB.del('books', d.id); await DB.del('files', d.id); await DB.delPrefix('kv', 'pn:' + d.id + ':'); } }
       const have = new Set((await DB.all('books')).map(b => this.safe(b.fname || '')));
+      if (DB.readFail) return;
       const got = new Set(S.famGot || []);
       const todo = remote.filter(f => !have.has(f.name) && !got.has(f.sha) && !gone.has(f.name));
       // everything new comes down quietly and stays out of sight; then the shelf changes once, already named and with covers

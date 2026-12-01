@@ -1,32 +1,58 @@
 /* ================= local storage (IndexedDB) ================= */
 const DB = {
-  db: null, ok: false,
+  db: null, ok: false, readFail: false,
   mem: { books: new Map(), files: new Map(), kv: new Map() },
-  async open() {
-    try {
-      if (!window.indexedDB) throw new Error('no idb');
-      this.db = await new Promise((res, rej) => {
-        const r = indexedDB.open('estante', 1);
-        r.onupgradeneeded = () => {
-          const d = r.result;
-          for (const s of ['books', 'files', 'kv']) if (!d.objectStoreNames.contains(s)) d.createObjectStore(s);
-        };
-        r.onsuccess = () => res(r.result);
-        r.onerror = () => rej(r.error);
-        r.onblocked = () => rej(new Error('blocked'));
-        setTimeout(() => rej(new Error('timeout')), 5000);
-      });
-      this.ok = true;
-      try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) { }
-    } catch (e) { console.warn('IndexedDB indisponível', e); this.ok = false; }
-  },
-  _do(store, mode, fn) {
+  // iPhone: the link to the saved shelf sometimes takes long to open, or drops after the app sits in the background.
+  // So: wait longer, try again, and reconnect on its own instead of falling back to "memory only" (which hid the shelf).
+  _open(ms = 20000) {
     return new Promise((res, rej) => {
-      let out;
-      const tx = this.db.transaction(store, mode), s = tx.objectStore(store), r = fn(s);
-      if (r) r.onsuccess = () => { out = r.result; };
-      tx.oncomplete = () => res(out); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error || new Error('abort'));
+      let done = false; const fin = (f, v) => { if (!done) { done = true; f(v); } };
+      let r; try { r = indexedDB.open('estante', 1); } catch (e) { return rej(e); }
+      r.onupgradeneeded = () => {
+        const d = r.result;
+        for (const s of ['books', 'files', 'kv']) if (!d.objectStoreNames.contains(s)) d.createObjectStore(s);
+      };
+      r.onsuccess = () => {
+        const d = r.result;
+        if (done) { try { d.close(); } catch (e) { } return; }
+        d.onclose = () => { if (this.db === d) this.db = null; };
+        d.onversionchange = () => { try { d.close(); } catch (e) { } if (this.db === d) this.db = null; };
+        this.db = d; fin(res, d);
+      };
+      r.onerror = () => fin(rej, r.error || new Error('idb'));
+      r.onblocked = () => console.warn('IndexedDB esperando outra aba fechar');
+      setTimeout(() => fin(rej, new Error('timeout')), ms);
     });
+  },
+  async open() {
+    if (!window.indexedDB) { console.warn('IndexedDB indisponível'); this.ok = false; return; }
+    for (let i = 0; i < 4 && !this.ok; i++) {
+      try { await this._open(i < 3 ? 20000 : 30000); this.ok = true; }
+      catch (e) { console.warn('IndexedDB, tentativa ' + (i + 1), e); await new Promise(r => setTimeout(r, 600 * (i + 1))); }
+    }
+    if (this.ok) try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) { }
+  },
+  _conn() {
+    if (this.db) return Promise.resolve(this.db);
+    if (!this._re) this._re = this._open().finally(() => { this._re = null; });
+    return this._re;
+  },
+  async _do(store, mode, fn, again = true) {
+    try {
+      const db = await this._conn();
+      return await new Promise((res, rej) => {
+        let out, tx;
+        try { tx = db.transaction(store, mode); } catch (e) { return rej(e); }
+        const s = tx.objectStore(store), r = fn(s);
+        if (r) r.onsuccess = () => { out = r.result; };
+        tx.oncomplete = () => res(out); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error || new Error('abort'));
+      });
+    } catch (e) {
+      // connection dropped (iPhone after background, "connection lost", "closing"): reopen once and repeat
+      const lost = e && (e.name === 'InvalidStateError' || e.name === 'UnknownError' || /clos|lost|connection/i.test(e.message || ''));
+      if (again && lost) { if (this.db) { try { this.db.close(); } catch (x) { } } this.db = null; return this._do(store, mode, fn, false); }
+      throw e;
+    }
   },
   // iPhone bug: a picture read from the database and saved back can turn unreadable.
   // So book covers are kept as plain bytes and turned into a picture again when read.
@@ -67,7 +93,7 @@ const DB = {
   },
   async all(store) {
     const m = new Map();
-    if (this.ok) try { const vals = await this._do(store, 'readonly', s => s.getAll()); for (const v of vals || []) if (v && v.id) m.set(v.id, v); } catch (e) { }
+    if (this.ok) try { const vals = await this._do(store, 'readonly', s => s.getAll()); for (const v of vals || []) if (v && v.id) m.set(v.id, v); this.readFail = false; } catch (e) { console.warn('leitura falhou', store, e); this.readFail = true; }
     for (const [k, v] of this.mem[store]) m.set(k, v);
     return store === 'books' ? [...m.values()].map(v => this.dec(Object.assign({}, v))) : [...m.values()];
   },

@@ -1150,7 +1150,9 @@ const STR = {
   emptyText: ['Adicione uma HQ ou um livro que esteja no seu aparelho. Os arquivos ficam guardados só aqui; o progresso, os marcadores e os destaques sincronizam entre seus aparelhos.', 'Add a comic or a book from your device. Files stay on this device; progress, bookmarks and highlights sync across your devices.'],
   formats: ['HQ: CBZ, ZIP, PDF ou imagens · Livros: EPUB, PDF ou TXT', 'Comics: CBZ, ZIP, PDF or images · Books: EPUB, PDF or TXT'],
   noResults: ['Nada encontrado', 'No results'], nothingHere: ['Nada nesta seção ainda', 'Nothing in this section yet'],
-  memOnly: ['Este navegador não deixou guardar a estante. Os arquivos ficam só enquanto o app estiver aberto.', 'This browser did not allow saving the shelf. Files only stay while the app is open.'],
+  dbLost: ['Não consegui abrir a estante guardada neste aparelho. Seus livros continuam aqui: feche o app por completo e abra de novo.', 'Could not open the shelf saved on this device. Your books are still here: fully close the app and open it again.'],
+  dbRetry: ['Abrir de novo', 'Open again'],
+  memOnly: ['Este aparelho está sem espaço para guardar o que entrou agora. Isso fica só enquanto o app estiver aberto.', 'This device has no room to save what was just added. It only stays while the app is open.'],
   otherDevices: ['Em outros aparelhos', 'On other devices'],
   ghostText: ['Você está lendo isto em outro aparelho. Adicione o arquivo "{f}" aqui e a leitura continua de onde parou.', 'You are reading this on another device. Add the file "{f}" here and reading picks up where you left off.'],
   forget: ['Esquecer', 'Forget'],
@@ -1252,33 +1254,59 @@ function t(k, vars) {
 }
 /* ================= local storage (IndexedDB) ================= */
 const DB = {
-  db: null, ok: false,
+  db: null, ok: false, readFail: false,
   mem: { books: new Map(), files: new Map(), kv: new Map() },
-  async open() {
-    try {
-      if (!window.indexedDB) throw new Error('no idb');
-      this.db = await new Promise((res, rej) => {
-        const r = indexedDB.open('estante', 1);
-        r.onupgradeneeded = () => {
-          const d = r.result;
-          for (const s of ['books', 'files', 'kv']) if (!d.objectStoreNames.contains(s)) d.createObjectStore(s);
-        };
-        r.onsuccess = () => res(r.result);
-        r.onerror = () => rej(r.error);
-        r.onblocked = () => rej(new Error('blocked'));
-        setTimeout(() => rej(new Error('timeout')), 5000);
-      });
-      this.ok = true;
-      try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) { }
-    } catch (e) { console.warn('IndexedDB indisponível', e); this.ok = false; }
-  },
-  _do(store, mode, fn) {
+  // iPhone: the link to the saved shelf sometimes takes long to open, or drops after the app sits in the background.
+  // So: wait longer, try again, and reconnect on its own instead of falling back to "memory only" (which hid the shelf).
+  _open(ms = 20000) {
     return new Promise((res, rej) => {
-      let out;
-      const tx = this.db.transaction(store, mode), s = tx.objectStore(store), r = fn(s);
-      if (r) r.onsuccess = () => { out = r.result; };
-      tx.oncomplete = () => res(out); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error || new Error('abort'));
+      let done = false; const fin = (f, v) => { if (!done) { done = true; f(v); } };
+      let r; try { r = indexedDB.open('estante', 1); } catch (e) { return rej(e); }
+      r.onupgradeneeded = () => {
+        const d = r.result;
+        for (const s of ['books', 'files', 'kv']) if (!d.objectStoreNames.contains(s)) d.createObjectStore(s);
+      };
+      r.onsuccess = () => {
+        const d = r.result;
+        if (done) { try { d.close(); } catch (e) { } return; }
+        d.onclose = () => { if (this.db === d) this.db = null; };
+        d.onversionchange = () => { try { d.close(); } catch (e) { } if (this.db === d) this.db = null; };
+        this.db = d; fin(res, d);
+      };
+      r.onerror = () => fin(rej, r.error || new Error('idb'));
+      r.onblocked = () => console.warn('IndexedDB esperando outra aba fechar');
+      setTimeout(() => fin(rej, new Error('timeout')), ms);
     });
+  },
+  async open() {
+    if (!window.indexedDB) { console.warn('IndexedDB indisponível'); this.ok = false; return; }
+    for (let i = 0; i < 4 && !this.ok; i++) {
+      try { await this._open(i < 3 ? 20000 : 30000); this.ok = true; }
+      catch (e) { console.warn('IndexedDB, tentativa ' + (i + 1), e); await new Promise(r => setTimeout(r, 600 * (i + 1))); }
+    }
+    if (this.ok) try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) { }
+  },
+  _conn() {
+    if (this.db) return Promise.resolve(this.db);
+    if (!this._re) this._re = this._open().finally(() => { this._re = null; });
+    return this._re;
+  },
+  async _do(store, mode, fn, again = true) {
+    try {
+      const db = await this._conn();
+      return await new Promise((res, rej) => {
+        let out, tx;
+        try { tx = db.transaction(store, mode); } catch (e) { return rej(e); }
+        const s = tx.objectStore(store), r = fn(s);
+        if (r) r.onsuccess = () => { out = r.result; };
+        tx.oncomplete = () => res(out); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error || new Error('abort'));
+      });
+    } catch (e) {
+      // connection dropped (iPhone after background, "connection lost", "closing"): reopen once and repeat
+      const lost = e && (e.name === 'InvalidStateError' || e.name === 'UnknownError' || /clos|lost|connection/i.test(e.message || ''));
+      if (again && lost) { if (this.db) { try { this.db.close(); } catch (x) { } } this.db = null; return this._do(store, mode, fn, false); }
+      throw e;
+    }
   },
   // iPhone bug: a picture read from the database and saved back can turn unreadable.
   // So book covers are kept as plain bytes and turned into a picture again when read.
@@ -1319,7 +1347,7 @@ const DB = {
   },
   async all(store) {
     const m = new Map();
-    if (this.ok) try { const vals = await this._do(store, 'readonly', s => s.getAll()); for (const v of vals || []) if (v && v.id) m.set(v.id, v); } catch (e) { }
+    if (this.ok) try { const vals = await this._do(store, 'readonly', s => s.getAll()); for (const v of vals || []) if (v && v.id) m.set(v.id, v); this.readFail = false; } catch (e) { console.warn('leitura falhou', store, e); this.readFail = true; }
     for (const [k, v] of this.mem[store]) m.set(k, v);
     return store === 'books' ? [...m.values()].map(v => this.dec(Object.assign({}, v))) : [...m.values()];
   },
@@ -2068,7 +2096,8 @@ const Lib = {
     this.books = (await DB.all('books')).filter(b => !b.hidden && !(Family.incoming.size && (Family.incoming.has(Family.safe(b.fname || '')) || (b.fileOf && Family.incoming.has(Family.safe(b.fname || ''))))));
     // banner
     const ban = $('#l-banner'); ban.replaceChildren();
-    if (!DB.ok || this.memOnly) ban.append(el('div', { class: 'banner' }, icon('info'), el('div', { text: t('memOnly') })));
+    if (!DB.ok || DB.readFail) ban.append(el('div', { class: 'banner' }, icon('info'), el('div', { text: t('dbLost') }), el('button', { class: 'btn', text: t('dbRetry'), onclick: () => location.reload() })));
+    else if (this.memOnly) ban.append(el('div', { class: 'banner' }, icon('info'), el('div', { text: t('memOnly') })));
     // greeting + daily goal
     $('#l-greet').textContent = greeting() + (this.books.length ? ' · ' + t('nItems').replace('{n}', this.books.length) : '');
     $('#l-today').replaceChildren(this.books.length && S.showGoal ? Goal.widget() : '');
@@ -4833,7 +4862,7 @@ async function settingsSheet() {
           Sync.ready ? wToggle(t('syncOn'), t('syncSub'), S.sync, v => { setS('sync', v); Lib.render(); }) : el('div', { class: 'banner' }, icon('cloud'), el('div', { text: t('syncUnavailable') }))),
         wGroup('Claude', el('div', { class: 'banner' }, icon('sparkle'), el('div', { text: AI.on ? t('aiAvailable') : t('aiUnavailable') }))),
         wGroup(t('storage'),
-          el('div', { class: 'banner' }, icon('info'), el('div', { text: (DB.ok ? t('storageLocal') : t('memOnly')) + (est && est.usage ? ' ' + t('storageUsed', { u: fmtSize(est.usage) }) : '') })),
+          el('div', { class: 'banner' }, icon('info'), el('div', { text: (DB.ok && !DB.readFail ? t('storageLocal') : t('dbLost')) + (est && est.usage ? ' ' + t('storageUsed', { u: fmtSize(est.usage) }) : '') })),
           el('button', { class: 'btn block', style: { marginTop: '6px' }, onclick: async () => { const all = await DB.all('books'); for (const x of all) { await DB.delPrefix('kv', 'pn:' + x.id + ':'); await DB.delPrefix('kv', 'th:' + x.id + ':'); } toast(t('cacheCleared')); } }, icon('trash'), t('clearCache'))),
         wGroup(t('howTo'), el('div', { class: 'list' },
           ...[['hand', t('help1')], ['panels', t('help2')], ['zoomIn', t('help3')], ['type', t('help4')], ['cloud', t('help6')]].map(([ic, tx]) => el('div', { class: 'li', style: { display: 'flex', gap: '12px', padding: '11px 2px', borderBottom: '1px solid var(--line)', fontSize: '14px', lineHeight: 1.45 } }, icon(ic), el('div', { class: 'lt', text: tx }))))),
@@ -4887,7 +4916,7 @@ const App = {
     // stop iOS page zoom gestures inside readers
     document.addEventListener('gesturestart', e => e.preventDefault());
     // save on hide
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveRecSoon.flush(); });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveRecSoon.flush(); else if (DB.readFail && this.view === 'v-lib') Lib.render(); });
     addEventListener('pagehide', () => saveRecSoon.flush());
     await Goal.init();
     Lib.animNext = true;
@@ -5090,9 +5119,11 @@ darkMQ.addEventListener && darkMQ.addEventListener('change', () => { if (S.theme
 const Starter = {
   base: /github\.io$/.test(location.hostname) ? 'livros/' : 'https://litzkow.github.io/Estante/livros/',
   async run() {
+    if (!DB.ok || DB.readFail) return;
     let cat;
     try { cat = await (await fetch(this.base + 'catalogo.json', { cache: 'no-cache' })).json(); } catch (e) { return; }
     await this.tag(cat);
+    if (DB.readFail) return;
     const got = new Set(S.starterGot || []);
     const todo = cat.filter(x => !x.remove && !got.has(x.file));
     if (!todo.length) return;
@@ -6596,6 +6627,8 @@ const Family = {
   // new files from the family library → this phone
   async sync(quiet) {
     if (!this.on || this.syncing) return;
+    // the saved shelf could not be read: never download everything again into memory (that is what made the shelf look empty)
+    if (!DB.ok || DB.readFail) return;
     this.syncing = true;
     try {
       const remote = await this.list();
@@ -6610,6 +6643,7 @@ const Family = {
       const gone = new Set((cat || []).filter(x => x.remove).map(x => this.safe(x.file)));
       if (gone.size) { const all = await DB.all('books'); for (const b of all.filter(b => gone.has(this.safe(b.fname || '')))) for (const d of all.filter(d => d.id === b.id || d.fileOf === b.id)) { await DB.del('books', d.id); await DB.del('files', d.id); await DB.delPrefix('kv', 'pn:' + d.id + ':'); } }
       const have = new Set((await DB.all('books')).map(b => this.safe(b.fname || '')));
+      if (DB.readFail) return;
       const got = new Set(S.famGot || []);
       const todo = remote.filter(f => !have.has(f.name) && !got.has(f.sha) && !gone.has(f.name));
       // everything new comes down quietly and stays out of sight; then the shelf changes once, already named and with covers
