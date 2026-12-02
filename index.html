@@ -7799,12 +7799,15 @@ const GemTTS = {
     st.step = Math.max(st.step || 0, step);
     try { localStorage.setItem(key, JSON.stringify(st)); } catch (e) { }
   },
-  // the AI voice audio stays on the phone so listening again costs nothing; the oldest goes when it passes ~400 MB
+  // the AI voice audio stays on the phone so listening again costs nothing (and the phone is asked to keep it for good);
+  // only past ~3 GB (about 17 hours of audio, or half of the space the phone gives the app) the oldest goes
   async remember(key, size) {
+    if (!this.persistAsked) { this.persistAsked = true; try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) { } }
+    if (!this.capAt) { this.capAt = 3e9; try { const q = navigator.storage && navigator.storage.estimate ? (await navigator.storage.estimate()).quota : 0; if (q) this.capAt = Math.min(3e9, q * 0.5); } catch (e) { } }
     let idx = []; try { idx = JSON.parse(localStorage.getItem('gemCache') || '[]'); } catch (e) { }
     idx = idx.filter(x => x[0] !== key); idx.push([key, size]);
     let tot = idx.reduce((a, x) => a + x[1], 0);
-    while (tot > 400e6 && idx.length > 1) { const [k, sz] = idx.shift(); tot -= sz; try { await DB.del('kv', k); } catch (e) { } }
+    while (tot > this.capAt && idx.length > 1) { const [k, sz] = idx.shift(); tot -= sz; try { await DB.del('kv', k); } catch (e) { } }
     try { localStorage.setItem('gemCache', JSON.stringify(idx)); } catch (e) { }
   },
   cacheMB() { try { return JSON.parse(localStorage.getItem('gemCache') || '[]').reduce((a, x) => a + x[1], 0) / 1e6; } catch (e) { return 0; } },
