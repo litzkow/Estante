@@ -77,11 +77,18 @@ const DB = {
   },
   async put(store, key, val) {
     if (store === 'books') {
-      const raw = val; val = await this.enc(val);
-      // a cover the phone could not read at this moment (an iPhone storage hiccup) never erases the cover already saved
-      for (const k of ['cover', 'coverEn']) if (raw && raw[k] instanceof Blob && val[k] === null) {
-        let old = null; try { old = this.ok ? await this._do(store, 'readonly', s => s.get(key)) : this.mem[store].get(key); } catch (e) { }
-        if (old && old[k]) val[k] = old[k]; else delete val[k];
+      const raw = val; val = await this.enc(val); if (val === raw && raw) val = Object.assign({}, raw);
+      // a saved cover is never lost by a later save: not when the phone could not read it at that moment (an iPhone storage hiccup),
+      // and not when the copy being saved is an older one without it (the open book is saved every few seconds while you listen,
+      // and that copy was overwriting the cover the family library had just brought back)
+      let old;
+      for (const k of ['cover', 'coverEn']) if (raw && !(val[k] && val[k].__bytes)) {
+        if (old === undefined) { old = null; try { old = this.ok ? await this._do(store, 'readonly', s => s.get(key)) : this.mem[store].get(key); } catch (e) { } }
+        if (old && old[k] && old[k].__bytes) {
+          val[k] = old[k];
+          try { raw[k] = new Blob([old[k].__bytes], { type: old[k].type || 'image/jpeg' }); } catch (e) { }
+          if (k === 'cover' && old.cv) { val.cv = old.cv; raw.cv = old.cv; }
+        } else if (raw[k] instanceof Blob) delete val[k];
       }
     }
     if (this.ok) {

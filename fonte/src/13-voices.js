@@ -357,18 +357,29 @@ const NeuralPlayer = {
       const fromEnd = this.resumeFromEnd; this.resumeFromEnd = 0;
       if (frac > 0 || fromEnd > 0) { await new Promise(r => { if (a.readyState >= 1) r(); else { a.addEventListener('loadedmetadata', r, { once: true }); setTimeout(r, 3000); } }); if (a.duration > 0) at = fromEnd > 0 ? Math.max(0, a.duration - fromEnd) : Math.max(0, frac * a.duration - 15); }
       if (at > 0) { await new Promise(r => { if (a.readyState >= 1) r(); else { a.addEventListener('loadedmetadata', r, { once: true }); setTimeout(r, 3000); } }); try { a.currentTime = at; } catch (e) { } }
-      await a.play(); NeuralPlayer.unlocked = true; this.playedCh = true; VLog.add('play ok at=' + at);
-    } catch (e) { VLog.add('ERRO play ' + (e && e.name) + ' ' + (e && e.message)); TTS.pause(); if (e && e.name === 'NotAllowedError') toast(t('tapToPlay'), 5000); return; }
-    // stuck at the start ("stalled"): load the same passage again, up to twice, instead of sitting in silence
-    const k0 = this.k, from0 = at > 0 ? at : 0;
+    } catch (e) { }
+    // stuck at the start ("stalled"): load the same passage again, up to twice, instead of sitting in silence.
+    // Watched from the moment it is asked to play (the iPhone can hang inside play itself, which is when it went silent)
+    const k0 = this.k, from0 = at > 0 ? at : 0; let reloads = 0;
     const watch = (n) => setTimeout(async () => {
       if (tok !== this.token || !TTS.playing || this.k !== k0 || a.currentTime > from0 + 0.05) return;
       VLog.add('áudio parado no começo do trecho ' + k0 + ': carregando de novo (' + n + ')');
       if (n > 2) { this.start(++this.token); return; }
-      try { const b2 = new Blob([await b.arrayBuffer()], { type: b.type || 'audio/wav' }), u2 = URL.createObjectURL(b2); this.urls.push(u2); a.src = u2; a.playbackRate = S.ttsRate || 1; if (from0) { try { a.currentTime = from0; } catch (e) { } } await a.play(); } catch (e) { VLog.add('recarga falhou ' + (e && e.name)); }
+      reloads++;
+      try { const b2 = new Blob([await b.arrayBuffer()], { type: b.type || 'audio/wav' }), u2 = URL.createObjectURL(b2); this.urls.push(u2); this.silent = false; a.src = u2; a.playbackRate = S.ttsRate || 1; if (from0) { await new Promise(r => { a.addEventListener('loadedmetadata', r, { once: true }); setTimeout(r, 2000); }); try { a.currentTime = from0; } catch (e) { } } a.play().catch(() => { }); } catch (e) { VLog.add('recarga falhou ' + (e && e.name)); }
       watch(n + 1);
-    }, 4000);
+    }, n === 1 ? 3000 : 4000);
     watch(1);
+    try {
+      const r = await Promise.race([a.play(), sleep(12000).then(() => 'late')]); NeuralPlayer.unlocked = true; this.playedCh = true; VLog.add(r === 'late' ? 'play sem resposta (o vigia cuida)' : 'play ok at=' + at);
+    } catch (e) {
+      // (a reload by the watcher interrupts the first request to play: that is fine, the new one plays)
+      if (!(e && e.name === 'AbortError' && reloads > 0)) {
+        VLog.add('ERRO play ' + (e && e.name) + ' ' + (e && e.message)); if (tok !== this.token) return; TTS.pause(); if (e && e.name === 'NotAllowedError') toast(t('tapToPlay'), 5000); return;
+      }
+      NeuralPlayer.unlocked = true; this.playedCh = true;
+    }
+    if (tok !== this.token) return;
     this.posAt = 0; a.ontimeupdate = () => this.liveTick(c);
     this.meta();
     // generate the next passages while this one plays (one at a time: the phone does the work)

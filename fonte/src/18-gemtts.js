@@ -109,7 +109,7 @@ const GemTTS = {
       let m = 0; if (dur >= 20) { try { m = this.f0(g, r1.rate); } catch (e) { } }
       const semis = ref && m ? 12 * Math.log2(m / ref) : 0, far = Math.abs(semis) > 1;
       const score = Math.abs(Math.log(ratio)) + (noisy ? 5 : 0) + Math.max(0, Math.abs(semis) - 1) * 0.5;
-      if (!best || score < best.score) best = { f: g, rate: r1.rate, score, m };
+      if (!best || score < best.score) best = { f: g, rate: r1.rate, score, m, dur };
       if (!odd && (!far || urgent)) break;
       if (tries + 1 >= lim) break;
       if (odd) { VLog.add('trecho estranho: duração ' + ratio.toFixed(2) + ' do esperado, pedindo de novo'); }
@@ -118,7 +118,7 @@ const GemTTS = {
     f = best.f; rate = best.rate;
     const bad = this.noise(f, rate);
     if (bad.length) this.mute(f, rate, bad);
-    if (best.m) { this.notePitch(voice, best.m); VLog.add('tom ' + Math.round(best.m) + ' Hz (livro ' + Math.round(this.refPitch(voice) || best.m) + ' Hz)'); }
+    if (best.m) { if (Math.abs(12 * Math.log2(best.m / (this.refPitch(voice) || best.m))) <= 1.5) this.notePitch(voice, best.m, best.dur); VLog.add('tom ' + Math.round(best.m) + ' Hz (livro ' + Math.round(this.refPitch(voice) || best.m) + ' Hz)'); }
     const blob = wavBlob(f, rate), sec = f.length / rate;
     VLog.add('voz gerada ' + sec.toFixed(1) + 's de ' + text.length + ' letras: ' + text.slice(0, 40));
     const s2 = this.spend(); s2.usd += usd; s2.sec += sec; s2.req++; s2.dreq = (s2.dreq || 0) + 1;
@@ -231,14 +231,18 @@ const GemTTS = {
   },
   refKey(voice) { return 'f0ref:' + this.bookKey() + '|' + voice; },
   // the book's own pitch for this voice: the middle of its first long passages (kept, so it never drifts)
+  // (learned only from long passages of plain narration: a short epigraph or chapter opening is often read in another register;
+  // until there are three, the voice's own known pitch)
   refPitch(voice) {
-    let l = []; try { l = JSON.parse(localStorage.getItem('f0ref2:' + this.bookKey() + '|' + voice) || '[]'); } catch (e) { }
-    return l.length >= 3 ? l.slice().sort((a, b) => a - b)[l.length >> 1] : 0;
+    let l = []; try { l = JSON.parse(localStorage.getItem('f0ref3:' + this.bookKey() + '|' + voice) || '[]'); } catch (e) { }
+    return l.length >= 3 ? l.slice().sort((a, b) => a - b)[l.length >> 1] : ({ Charon: 106 })[voice] || 0;
   },
-  notePitch(voice, m) {
-    const k = 'f0ref2:' + this.bookKey() + '|' + voice; let l = []; try { l = JSON.parse(localStorage.getItem(k) || '[]'); } catch (e) { }
+  notePitch(voice, m, dur) {
+    if (dur < 60) return;
+    const k = 'f0ref3:' + this.bookKey() + '|' + voice; let l = []; try { l = JSON.parse(localStorage.getItem(k) || '[]'); } catch (e) { }
     if (l.length >= 5) return; l.push(m); try { localStorage.setItem(k, JSON.stringify(l)); } catch (e) { }
   },
+
   // pitch moved by resampling, then the length put back with WSOLA (overlap-add that keeps the rhythm of speech)
   shift(f, r) {
     const n = Math.floor(f.length / r), y = new Float32Array(n);
