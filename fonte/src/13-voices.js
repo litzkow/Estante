@@ -49,7 +49,7 @@ const Voices = {
     const e = this.engine();
     lang = (lang || 'pt').slice(0, 2);
     // a voice that doesn't fit the engine or the language is replaced by that language's chosen voice
-    if (e === 'gemini') return GemTTS.synth(text, (voiceId || '').startsWith('g:') && voiceId !== 'g:auto' ? voiceId.slice(2) : GemTTS.voiceNow(), lang);
+    if (e === 'gemini') return GemTTS.synth(text, (voiceId || '').startsWith('g:') && voiceId !== 'g:auto' ? voiceId.slice(2) : GemTTS.voiceNow(), lang, !!progress);
     const okId = id => typeof id === 'string' && (e === 'azure' ? id.toLowerCase().startsWith(lang) : lang === 'en' ? (id.startsWith('k:') || /^p:en_/.test(id)) : /^p:pt_/.test(id));
     if (!okId(voiceId)) { const v = this.current(lang, await this.list(lang)); if (!v) throw new Error(t('ttsNoVoices')); voiceId = v.id; }
     if (e === 'azure') {
@@ -183,10 +183,10 @@ const NeuralPlayer = {
     const head = segs[0] && TTS.isHeadSeg(segs[0].t);
     segs.forEach((s, i) => {
       if (startAt > 0 && i === startAt) { cur = null; from = chunks.length; }
-      // AI voice: the first passages grow little by little (≈30 s, 1 min, 1 min 50 s, then 2 min 20 s of audio), so each next one is
+      // AI voice: the first passages grow little by little (≈30 s, 1 min, 1 min 50 s, 2 min 50 s, then 3 min 30 s of audio), so each next one is
       // ready before the one playing ends (making one takes about a quarter of its length); then long passages, fewer requests
       const base = from >= 0 ? from : (head ? 1 : 0), n = chunks.length - 1 - base; // index (from the start point) of the passage being filled
-      const lim = !gem ? 220 : n <= 0 ? 450 : n === 1 ? 900 : n === 2 ? 1600 : 2000;
+      const lim = !gem ? 220 : n <= 0 ? 450 : n === 1 ? 900 : n === 2 ? 1600 : n === 3 ? 2400 : 3000;
       if (cur && !(head && cur.first === 0) && cur.lang === s.lang && cur.t.length + s.t.length < lim && s.s - cur.e < 4) { cur.t += ' ' + s.t; cur.e = s.e; cur.last = i; }
       else { cur = { s: s.s, e: s.e, t: s.t, first: i, last: i, lang: s.lang }; chunks.push(cur); }
     });
@@ -198,6 +198,7 @@ const NeuralPlayer = {
   fromLay(ch, segs) {
     let lay = null; try { lay = JSON.parse(localStorage.getItem(this.layKey(ch, segs.length)) || 'null'); } catch (e) { }
     if (!Array.isArray(lay) || !lay.length) return null;
+    if (Voices.engine() === 'gemini' && lay.length > 4) { const ls = lay.map(([f, l]) => segs.slice(f, l + 1).reduce((x, g) => x + ((g && g.t) || '').length, 0)).sort((x, y) => x - y); if (ls[ls.length >> 1] < 200) return null; }
     let nx = 0; for (const [f, l] of lay) { if (f !== nx || l < f || !segs[l]) return null; nx = l + 1; } if (nx !== segs.length) return null;
     return lay.map(([f, l]) => ({ s: segs[f].s, e: segs[l].e, t: segs.slice(f, l + 1).map(x => x.t).join(' '), first: f, last: l, lang: segs[f].lang }));
   },
@@ -235,6 +236,9 @@ const NeuralPlayer = {
     if (Trans.mode(rec) !== 'orig') { Trans.ahead(rec, ch); const pend = Trans.pending.get(Trans.key(rec, ch)); if (pend) await pend; }
     if (Book.rec !== rec) return;
     let node = await Book.data.chapter(ch); node = await Trans.apply(node, ch, rec);
+    // a translated book: if the translation of that chapter failed (all or part), nothing is narrated ahead in the original language;
+    // it is tried again when you get there
+    if (Trans.mode(rec) !== 'orig' && (node.querySelector('.tr-miss') || !node.querySelector('[lang="' + Trans.target(rec) + '"]'))) { VLog.add('capítulo ' + ch + ' sem tradução completa: não narro adiantado'); return; }
     const segs = TTS.segsFor(node, node.textContent || ''), chunks = this.fromLay(ch, segs) || this.chunkify(segs);
     this.saveLay(ch, segs, chunks);
     // cached under the same voice id the player uses (usually g:auto), made with the voice this chapter gets (two narrators: by its first line)

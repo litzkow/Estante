@@ -84,7 +84,7 @@ const GemTTS = {
       ? 'This passage continues directly from the previous one, in the middle of an audiobook: keep exactly the same narrator voice, pitch, volume, energy and timbre from start to finish, including titles, quotations and epigraphs (read them in the same register, without changing the voice). Professional audiobook narration, natural, warm and immersive voice. Calm, natural pace with nuance: tension in tense moments, lightness and humor in funny moments, emotion in sad moments, intimacy in romantic moments. A single narrator from start to finish: dialogue comes alive only through intonation and pace, never by switching to another voice, not even for women, old people or children.'
       : 'Este trecho é a continuação direta do anterior, no meio de um audiolivro: mantenha exatamente a mesma voz, altura, volume, energia e timbre do narrador, do começo ao fim, inclusive em títulos, citações e epígrafes (leia-os no mesmo registro, sem mudar a voz). Narração brasileira de audiolivro profissional, voz natural, calorosa e envolvente. Ritmo calmo e natural, com nuances: tensão nos momentos de tensão, leveza e humor nos momentos engraçados, emoção nos momentos tristes, intimidade nos momentos românticos. Um único narrador do começo ao fim: as falas ganham vida só pela entonação e pelo ritmo, nunca trocando de voz, nem para personagens mulheres, idosos ou crianças.';
   },
-  async synth(text, voice, lang) {
+  async synth(text, voice, lang, urgent) {
     if (!S.gemKey) throw new Error(t('gemNoKey'));
     const s = this.spend(), b = this.budget();
     if (s.usd >= b) throw new Error(t('gemBudgetHit', { b: this.money(b) }));
@@ -95,21 +95,30 @@ const GemTTS = {
     });
     // every passage is checked before it plays: long silences are shortened (the voice sometimes "freezes" while the clock runs),
     // and a passage much shorter or longer than its text (the voice skipped sentences or rambled) is asked for again, once
-    let f = null, rate = 24000, j = null, usd = 0, best = null;
-    for (let tries = 0; tries < 2; tries++) {
+    let f = null, rate = 24000, j = null, usd = 0, best = null; const lim = 2;
+    // the same narrator through the whole book: each request to Google comes back a little higher or lower (up to ~2 semitones),
+    // which sounds like another voice. Long passages are measured; one more than 1 semitone away from the book's own pitch is asked
+    // for once more, and the closer of the two is kept (nothing is reshaped: the voice itself stays untouched).
+    // (not while you are waiting for the voice to start: then the first one is used)
+    const ref = this.refPitch(voice);
+    for (let tries = 0; tries < lim; tries++) {
       const r1 = await this.ask(body, text);
       j = r1.j; usd += r1.usd;
       const g = this.squeeze(r1.f, r1.rate), dur = g.length / r1.rate, ratio = text.length < 80 ? 1 : dur / (text.length / 14);
-      const score = Math.abs(Math.log(ratio)) + (this.noise(g, r1.rate).length ? 5 : 0);
-      if (!best || score < best.score) best = { f: g, rate: r1.rate, score };
-      if (ratio >= 0.6 && ratio <= 1.65 && score < 5) break;
-      VLog.add('trecho estranho: duração ' + ratio.toFixed(2) + ' do esperado, pedindo de novo');
+      const noisy = this.noise(g, r1.rate).length > 0, odd = ratio < 0.6 || ratio > 1.65 || noisy;
+      let m = 0; if (dur >= 20) { try { m = this.f0(g, r1.rate); } catch (e) { } }
+      const semis = ref && m ? 12 * Math.log2(m / ref) : 0, far = Math.abs(semis) > 1;
+      const score = Math.abs(Math.log(ratio)) + (noisy ? 5 : 0) + Math.max(0, Math.abs(semis) - 1) * 0.5;
+      if (!best || score < best.score) best = { f: g, rate: r1.rate, score, m };
+      if (!odd && (!far || urgent)) break;
+      if (tries + 1 >= lim) break;
+      if (odd) { VLog.add('trecho estranho: duração ' + ratio.toFixed(2) + ' do esperado, pedindo de novo'); }
+      else VLog.add('tom ' + Math.round(m) + ' Hz, longe do livro (' + Math.round(ref) + ' Hz): pedindo de novo');
     }
     f = best.f; rate = best.rate;
     const bad = this.noise(f, rate);
     if (bad.length) this.mute(f, rate, bad);
-    // (no pitch moving: moving the pitch also moved the timbre and made a different-sounding person; only measured, for the record)
-    try { VLog.add('tom ' + Math.round(this.f0(f, rate)) + ' Hz'); } catch (e) { }
+    if (best.m) { this.notePitch(voice, best.m); VLog.add('tom ' + Math.round(best.m) + ' Hz (livro ' + Math.round(this.refPitch(voice) || best.m) + ' Hz)'); }
     const blob = wavBlob(f, rate), sec = f.length / rate;
     VLog.add('voz gerada ' + sec.toFixed(1) + 's de ' + text.length + ' letras: ' + text.slice(0, 40));
     const s2 = this.spend(); s2.usd += usd; s2.sec += sec; s2.req++; s2.dreq = (s2.dreq || 0) + 1;
@@ -221,6 +230,15 @@ const GemTTS = {
     vals.sort((a, b) => a - b); return vals[vals.length >> 1];
   },
   refKey(voice) { return 'f0ref:' + this.bookKey() + '|' + voice; },
+  // the book's own pitch for this voice: the middle of its first long passages (kept, so it never drifts)
+  refPitch(voice) {
+    let l = []; try { l = JSON.parse(localStorage.getItem('f0ref2:' + this.bookKey() + '|' + voice) || '[]'); } catch (e) { }
+    return l.length >= 3 ? l.slice().sort((a, b) => a - b)[l.length >> 1] : 0;
+  },
+  notePitch(voice, m) {
+    const k = 'f0ref2:' + this.bookKey() + '|' + voice; let l = []; try { l = JSON.parse(localStorage.getItem(k) || '[]'); } catch (e) { }
+    if (l.length >= 5) return; l.push(m); try { localStorage.setItem(k, JSON.stringify(l)); } catch (e) { }
+  },
   // pitch moved by resampling, then the length put back with WSOLA (overlap-add that keeps the rhythm of speech)
   shift(f, r) {
     const n = Math.floor(f.length / r), y = new Float32Array(n);
