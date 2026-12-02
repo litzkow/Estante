@@ -26,10 +26,18 @@ const AudioBook = {
   // the app's site (books that came with it) + the family's private repository (your own books)
   async index() {
     if (this.idx && Date.now() - this.idxAt < 10 * 60000) return this.idx;
-    const idx = {};
-    try { const r = await fetch(this.base() + 'index.json', { cache: 'no-cache' }); if (r.ok) for (const [k, v] of Object.entries(await r.json())) idx[k] = Object.assign(v, { src: 'pub' }); } catch (e) { }
-    if (Family.on) { try { const r = await Family.api(Family.repo() + '/contents/audio/index.json', { raw: true, ok404: true }); if (r.ok) for (const [k, v] of Object.entries(await r.json())) idx[k] = Object.assign(v, { src: 'priv' }); } catch (e) { } }
-    if (Object.keys(idx).length) { this.idx = idx; this.idxAt = Date.now(); DB.put('kv', 'ab:index', idx).catch(() => { }); }
+    const idx = {}; let got = false;
+    try { const r = await fetch(this.base() + 'index.json', { cache: 'no-cache' }); if (r.ok) { got = true; for (const [k, v] of Object.entries(await r.json())) idx[k] = Object.assign(v, { src: 'pub' }); } } catch (e) { }
+    if (Family.on) { try { const r = await Family.api(Family.repo() + '/contents/audio/index.json', { raw: true, ok404: true }); if (r.ok) { got = true; for (const [k, v] of Object.entries(await r.json())) idx[k] = Object.assign(v, { src: 'priv' }); } } catch (e) { } }
+    if (got) {
+      // ready audio that was taken away (even all of it) is forgotten, and its files leave the phone
+      const old = (await DB.get('kv', 'ab:index').catch(() => null)) || {};
+      for (const k of Object.keys(old)) if (!idx[k]) {
+        DB.delPrefix('files', 'aud:' + k).catch(() => { });
+        try { caches.open('estante-audio').then(c => c.keys().then(ks => ks.forEach(q => { if (q.url.includes('/' + k + '/')) c.delete(q); }))); } catch (e) { }
+      }
+      this.idx = idx; this.idxAt = Date.now(); DB.put('kv', 'ab:index', idx).catch(() => { });
+    }
     else this.idx = (await DB.get('kv', 'ab:index').catch(() => null)) || {};
     return this.idx;
   },
