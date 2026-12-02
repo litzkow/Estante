@@ -12,6 +12,10 @@ function detectLang(text) {
 // terms fixed per series, as in the published Brazilian edition (the AI translating chapter by chapter must not vary them)
 const SEED_GLOSS = {
   'duna|pt': {
+    // names stay as in the book (the AI had started writing "Paulo")
+    'Paul': 'Paul', 'Paul Atreides': 'Paul Atreides', 'Jessica': 'Jessica', 'Leto': 'Leto', 'Duke Leto': 'Duque Leto', 'Thufir Hawat': 'Thufir Hawat', 'Gurney Halleck': 'Gurney Halleck',
+    'Duncan Idaho': 'Duncan Idaho', 'Wellington Yueh': 'Wellington Yueh', 'Yueh': 'Yueh', 'Piter de Vries': 'Piter de Vries', 'Baron Vladimir Harkonnen': 'Barão Vladimir Harkonnen',
+    'Feyd-Rautha': 'Feyd-Rautha', 'Rabban': 'Rabban', 'Stilgar': 'Stilgar', 'Chani': 'Chani', 'Liet-Kynes': 'Liet-Kynes', 'Shaddam': 'Shaddam', 'Irulan': 'Irulan', 'Alia': 'Alia',
     'Reverend Mother': 'Reverenda Madre', 'Reverend Mothers': 'Reverendas Madres', 'Reverend Mother Gaius Helen Mohiam': 'Reverenda Madre Gaius Helen Mohiam',
     'Padishah Emperor': 'Imperador Padixá', 'Truthsayer': 'Proclamadora da Verdade', 'Spacing Guild': 'Guilda Espacial', 'the Guild': 'a Guilda',
     'stillsuit': 'trajestilador', 'stillsuits': 'trajestiladores', 'crysknife': 'dagacris', 'crysknives': 'dagacrises', 'thumper': 'martelador', 'thumpers': 'marteladores',
@@ -21,6 +25,8 @@ const SEED_GLOSS = {
     'Sietch': 'Sietch', 'Bene Gesserit': 'Bene Gesserit', 'Kwisatz Haderach': 'Kwisatz Haderach', 'Mentat': 'Mentat', 'Fremen': 'Fremen', 'Sardaukar': 'Sardaukar',
   },
 };
+// names the translation sometimes turns into Portuguese, put back as in the book (also fixes chapters already translated)
+const SEED_BACK = { 'duna|pt': { 'Paulo': 'Paul', 'Jéssica': 'Jessica', 'Duncano': 'Duncan', 'Pedro de Vries': 'Piter de Vries' } };
 const Trans = {
   BLOCK: 'p,h1,h2,h3,h4,h5,h6,li,figcaption,blockquote,dt,dd,td,th',
   mode(rec) { return (rec && rec.trMode) || 'orig'; },
@@ -42,6 +48,9 @@ const Trans = {
       const re = new RegExp('(^|[^A-Za-zÀ-ÿ])' + a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![A-Za-zÀ-ÿ])', a[0] === a[0].toLowerCase() ? 'gi' : 'g');
       x = x.replace(re, (m, pre) => pre + b);
     }
+    // (last, so nothing turns them back)
+    const back = SEED_BACK[String(rec && rec.series || '').toLowerCase() + '|' + (rec ? this.target(rec) : '')];
+    if (back) for (const [a, b] of Object.entries(back)) x = x.replace(new RegExp('(^|[^A-Za-zÀ-ÿ])' + a + '(?![A-Za-zÀ-ÿ])', 'g'), (m, pre) => pre + b);
     return x;
   },
   async translateTexts(rec, texts, onProgress, signal) {

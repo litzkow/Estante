@@ -6364,7 +6364,7 @@ onmessage = e => {
   },
   async mp3(wav) {
     const w = await this.worker(), id = ++this.n, buf = await wav.arrayBuffer();
-    return new Promise((ok, no) => { this.waiting.set(id, { ok, no }); w.postMessage({ id, buf }, [buf]); });
+    return new Promise((ok, no) => { this.waiting.set(id, { ok, no }); w.postMessage({ id, buf: buf.slice(0) }); }); // (a copy: handing over the original was leaving the passage waiting to play empty)
   },
   // one at a time, in order: make the MP3, keep it on the phone in place of the big WAV, send it to the family library
   save(k, wav) {
@@ -6505,7 +6505,7 @@ const NeuralPlayer = {
   recover(tok, c, k0, why) {
     if (tok !== this.token || !c || !TTS.playing) return false;
     const f = this.fixed = this.fixed || new Set(); if (f.has(c.t)) return false;
-    f.add(c.t); this.recovering = true; VLog.add('trecho ' + k0 + ' não tocou (' + why + '): buscando de novo');
+    f.add(c.t); this.recovering = true; this.sid = (this.sid || 0) + 1; VLog.add('trecho ' + k0 + ' não tocou (' + why + '): buscando de novo');
     DB.del('kv', this.key(c, this.voice)).catch(() => { }); this.ahead.delete(k0);
     setTimeout(() => { this.recovering = false; if (tok === this.token && TTS.playing && this.k === k0) this.start(tok); }, 300);
     return true;
@@ -6595,6 +6595,11 @@ const NeuralPlayer = {
     VLog.add('start k=' + this.k + '/' + this.chunks.length + ' ch=' + Book.ch + ' voz=' + this.voice + ' tok=' + tok + ' pronto=' + wasAhead);
     try { TTS.loading(0); b = await this.get(this.k, this.voice, this.lang, true); }
     catch (e) { this.loadingNow = false; TTS.loading(null); VLog.add('ERRO get ' + (e && e.message)); if (tok === this.token) TTS.fail(e); return; }
+    if (b && b.size < 1000) {
+      VLog.add('trecho ' + this.k + ' veio vazio: buscando de novo'); this.ahead.delete(this.k);
+      try { b = await this.get(this.k, this.voice, this.lang, true); } catch (e) { b = null; }
+      if (!b || b.size < 1000) { this.loadingNow = false; TTS.loading(null); DB.del('kv', this.key(c, this.voice)).catch(() => { }); this.ahead.delete(this.k); try { b = await this.get(this.k, this.voice, this.lang, true); } catch (e) { if (tok === this.token) TTS.fail(e); return; } }
+    }
     VLog.add('get ok k=' + this.k + ' bytes=' + (b && b.size) + ' espera=' + (Date.now() - waitFrom) + 'ms tok=' + tok + '/' + this.token + ' playing=' + TTS.playing);
     this.loadingNow = false;
     TTS.loading(null);
@@ -6615,16 +6620,17 @@ const NeuralPlayer = {
     } catch (e) { }
     // stuck at the start ("stalled"): load the same passage again, up to twice, instead of sitting in silence.
     // Watched from the moment it is asked to play (the iPhone can hang inside play itself, which is when it went silent)
-    const k0 = this.k, from0 = at > 0 ? at : 0; let reloads = 0;
-    const watch = (n) => setTimeout(async () => {
-      if (tok !== this.token || !TTS.playing || this.k !== k0 || a.currentTime > from0 + 0.05) return;
-      VLog.add('áudio parado no começo do trecho ' + k0 + ': carregando de novo (' + n + ')');
-      if (n > 2) { this.start(++this.token); return; }
+    // stuck at the start: one reload after 5 s, a fresh start after 12 s, then just wait (reloading every few seconds was itself
+    // keeping the iPhone from ever starting). Only the watcher of the latest start acts.
+    const k0 = this.k, from0 = at > 0 ? at : 0; let reloads = 0; const sid = this.sid = (this.sid || 0) + 1;
+    const live = () => sid === this.sid && tok === this.token && TTS.playing && this.k === k0 && !(a.currentTime > from0 + 0.05);
+    setTimeout(async () => {
+      if (!live()) return;
+      VLog.add('áudio parado no começo do trecho ' + k0 + ': carregando de novo');
       reloads++;
-      try { const b2 = new Blob([await b.arrayBuffer()], { type: b.type || 'audio/wav' }), u2 = URL.createObjectURL(b2); this.urls.push(u2); this.silent = false; a.src = u2; a.playbackRate = S.ttsRate || 1; if (from0) { await new Promise(r => { a.addEventListener('loadedmetadata', r, { once: true }); setTimeout(r, 2000); }); try { a.currentTime = from0; } catch (e) { } } a.play().catch(() => { }); } catch (e) { VLog.add('recarga falhou ' + (e && e.name)); }
-      watch(n + 1);
-    }, n === 1 ? 3000 : 4000);
-    watch(1);
+      try { const u2 = URL.createObjectURL(b); this.urls.push(u2); this.silent = false; a.src = u2; a.playbackRate = S.ttsRate || 1; if (from0) { await new Promise(r => { a.addEventListener('loadedmetadata', r, { once: true }); setTimeout(r, 2000); }); try { a.currentTime = from0; } catch (e) { } } a.play().catch(() => { }); } catch (e) { VLog.add('recarga falhou ' + (e && e.name)); }
+      setTimeout(() => { if (!live()) return; const n = (this.restarts = this.restarts || {}), key = Book.ch + ':' + k0; if (n[key]) { VLog.add('trecho ' + k0 + ' ainda parado: esperando'); return; } n[key] = 1; VLog.add('trecho ' + k0 + ' ainda parado: começando de novo'); this.ahead.delete(k0); this.start(++this.token); }, 7000);
+    }, 5000);
     try {
       const r = await Promise.race([a.play(), sleep(12000).then(() => 'late')]); NeuralPlayer.unlocked = true; this.playedCh = true; VLog.add(r === 'late' ? 'play sem resposta (o vigia cuida)' : 'play ok at=' + at);
     } catch (e) {
@@ -6812,6 +6818,10 @@ function detectLang(text) {
 // terms fixed per series, as in the published Brazilian edition (the AI translating chapter by chapter must not vary them)
 const SEED_GLOSS = {
   'duna|pt': {
+    // names stay as in the book (the AI had started writing "Paulo")
+    'Paul': 'Paul', 'Paul Atreides': 'Paul Atreides', 'Jessica': 'Jessica', 'Leto': 'Leto', 'Duke Leto': 'Duque Leto', 'Thufir Hawat': 'Thufir Hawat', 'Gurney Halleck': 'Gurney Halleck',
+    'Duncan Idaho': 'Duncan Idaho', 'Wellington Yueh': 'Wellington Yueh', 'Yueh': 'Yueh', 'Piter de Vries': 'Piter de Vries', 'Baron Vladimir Harkonnen': 'Barão Vladimir Harkonnen',
+    'Feyd-Rautha': 'Feyd-Rautha', 'Rabban': 'Rabban', 'Stilgar': 'Stilgar', 'Chani': 'Chani', 'Liet-Kynes': 'Liet-Kynes', 'Shaddam': 'Shaddam', 'Irulan': 'Irulan', 'Alia': 'Alia',
     'Reverend Mother': 'Reverenda Madre', 'Reverend Mothers': 'Reverendas Madres', 'Reverend Mother Gaius Helen Mohiam': 'Reverenda Madre Gaius Helen Mohiam',
     'Padishah Emperor': 'Imperador Padixá', 'Truthsayer': 'Proclamadora da Verdade', 'Spacing Guild': 'Guilda Espacial', 'the Guild': 'a Guilda',
     'stillsuit': 'trajestilador', 'stillsuits': 'trajestiladores', 'crysknife': 'dagacris', 'crysknives': 'dagacrises', 'thumper': 'martelador', 'thumpers': 'marteladores',
@@ -6821,6 +6831,8 @@ const SEED_GLOSS = {
     'Sietch': 'Sietch', 'Bene Gesserit': 'Bene Gesserit', 'Kwisatz Haderach': 'Kwisatz Haderach', 'Mentat': 'Mentat', 'Fremen': 'Fremen', 'Sardaukar': 'Sardaukar',
   },
 };
+// names the translation sometimes turns into Portuguese, put back as in the book (also fixes chapters already translated)
+const SEED_BACK = { 'duna|pt': { 'Paulo': 'Paul', 'Jéssica': 'Jessica', 'Duncano': 'Duncan', 'Pedro de Vries': 'Piter de Vries' } };
 const Trans = {
   BLOCK: 'p,h1,h2,h3,h4,h5,h6,li,figcaption,blockquote,dt,dd,td,th',
   mode(rec) { return (rec && rec.trMode) || 'orig'; },
@@ -6842,6 +6854,9 @@ const Trans = {
       const re = new RegExp('(^|[^A-Za-zÀ-ÿ])' + a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![A-Za-zÀ-ÿ])', a[0] === a[0].toLowerCase() ? 'gi' : 'g');
       x = x.replace(re, (m, pre) => pre + b);
     }
+    // (last, so nothing turns them back)
+    const back = SEED_BACK[String(rec && rec.series || '').toLowerCase() + '|' + (rec ? this.target(rec) : '')];
+    if (back) for (const [a, b] of Object.entries(back)) x = x.replace(new RegExp('(^|[^A-Za-zÀ-ÿ])' + a + '(?![A-Za-zÀ-ÿ])', 'g'), (m, pre) => pre + b);
     return x;
   },
   async translateTexts(rec, texts, onProgress, signal) {
