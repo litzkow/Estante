@@ -159,7 +159,7 @@ const NeuralPlayer = {
     for (const ev of ['play', 'playing', 'pause', 'stalled', 'waiting', 'emptied']) a.addEventListener(ev, () => VLog.add(ev + ' k=' + this.k + ' t=' + a.currentTime.toFixed(1) + ' d=' + (a.duration || 0).toFixed(1) + ' silent=' + !!this.silent));
     a.addEventListener('error', () => VLog.add('ERRO áudio ' + (a.error && a.error.code) + ' k=' + this.k));
     a.addEventListener('ended', done);
-    a.addEventListener('error', () => { if (this.silent || !a.getAttribute('src')) { this.silent = false; return; } this.lastErr = 'media ' + (a.error && a.error.code); if (this.ab && TTS.playing) { TTS.fail(new Error(t('abNet'))); return; } done(); });
+    a.addEventListener('error', () => { if (this.recovering) return; if (a.error && a.error.code === 4 && this.cur && !this.silent && a.getAttribute('src') && Voices.engine() === 'gemini' && this.recover(this.cur.tok, this.cur.c, this.cur.k, 'erro 4')) return; if (this.silent || !a.getAttribute('src')) { this.silent = false; return; } this.lastErr = 'media ' + (a.error && a.error.code); if (this.ab && TTS.playing) { TTS.fail(new Error(t('abNet'))); return; } done(); });
     if ('mediaSession' in navigator) {
       const ms = navigator.mediaSession;
       try {
@@ -267,6 +267,26 @@ const NeuralPlayer = {
     // (automatic voice: the book's own voice is part of the key, so a book never mixes passages made by two voices)
     if (voice === 'g:auto' && Voices.engine() === 'gemini' && !GemTTS.twoPov()) voice = 'g:' + GemTTS.autoVoice();
     let h = 0; const s = voice + '|' + (Voices.engine() === 'gemini' ? GemTTS.VER + '|' : '') + c.t; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return 'au:' + Voices.engine() + ':' + h; },
+  // the copy on the phone would not play ("not supported"): thrown away and fetched again (family library, or Google), then it goes on.
+  // Once per passage; returns false when it already tried (then the usual handling)
+  recover(tok, c, k0, why) {
+    if (tok !== this.token || !c || !TTS.playing) return false;
+    const f = this.fixed = this.fixed || new Set(); if (f.has(c.t)) return false;
+    f.add(c.t); this.recovering = true; VLog.add('trecho ' + k0 + ' não tocou (' + why + '): buscando de novo');
+    DB.del('kv', this.key(c, this.voice)).catch(() => { }); this.ahead.delete(k0);
+    setTimeout(() => { this.recovering = false; if (tok === this.token && TTS.playing && this.k === k0) this.start(tok); }, 300);
+    return true;
+  },
+  // the audio really is audio: read in full (a broken stored copy fails here) and starts like WAV, MP3 or ID3
+  async sound(b) {
+    try {
+      const buf = await b.arrayBuffer(); if (buf.byteLength < 1000) return null;
+      const u = new Uint8Array(buf, 0, 4), tag = String.fromCharCode(u[0], u[1], u[2], u[3]);
+      const mp3 = u[0] === 0xFF && (u[1] & 0xE0) === 0xE0;
+      if (tag !== 'RIFF' && tag.slice(0, 3) !== 'ID3' && !mp3) return null;
+      return new Blob([buf], { type: b.type || (tag === 'RIFF' ? 'audio/wav' : 'audio/mpeg') });
+    } catch (e) { return null; }
+  },
   async get(i, voice, lang, show) {
     const c = this.chunks[i]; if (!c) return null;
     if (this.ahead.has(i)) return this.ahead.get(i);
@@ -275,6 +295,7 @@ const NeuralPlayer = {
       if (lang !== this.lang || !voice) voice = await this.voiceFor(lang);
       const k = this.key(c, voice);
       let b = await DB.get('kv', k).catch(() => null);
+      if (b && !(b = await this.sound(b))) { VLog.add('cópia do trecho ' + i + ' estragada no celular: buscando de novo'); DB.del('kv', k).catch(() => { }); }
       if (b && Voices.engine() === 'gemini' && !(this.ok || (this.ok = new Set())).has(k)) {
         // older passages (made before the pitch matching) are matched once and saved; 'tom:' marks the ones already done
         const fx = await GemTTS.fixBlob(b);
@@ -351,6 +372,7 @@ const NeuralPlayer = {
     try { b = new Blob([await b.arrayBuffer()], { type: b.type || 'audio/wav' }); } catch (e) { }
     if (tok !== this.token || !TTS.playing) return;
     const u = URL.createObjectURL(b); this.urls.push(u); if (this.urls.length > 6) URL.revokeObjectURL(this.urls.shift());
+    this.cur = { tok, c, k: this.k };
     const a = this.audio; this.silent = false; a.ontimeupdate = null; a.src = u; a.playbackRate = S.ttsRate || 1;
     let at = this.resumeAt; this.resumeAt = 0; const frac = this.resumeFrac; this.resumeFrac = 0;
     try {
@@ -374,6 +396,7 @@ const NeuralPlayer = {
       const r = await Promise.race([a.play(), sleep(12000).then(() => 'late')]); NeuralPlayer.unlocked = true; this.playedCh = true; VLog.add(r === 'late' ? 'play sem resposta (o vigia cuida)' : 'play ok at=' + at);
     } catch (e) {
       // (a reload by the watcher interrupts the first request to play: that is fine, the new one plays)
+      if (e && (e.name === 'NotSupportedError' || (a.error && a.error.code === 4)) && this.recover(tok, c, k0, e.name)) return;
       if (!(e && e.name === 'AbortError' && reloads > 0)) {
         VLog.add('ERRO play ' + (e && e.name) + ' ' + (e && e.message)); if (tok !== this.token) return; TTS.pause(); if (e && e.name === 'NotAllowedError') toast(t('tapToPlay'), 5000); return;
       }

@@ -71,11 +71,19 @@ const DB = {
   async putPic(key, tag, blob) { let bytes = null; try { bytes = await blob.arrayBuffer(); } catch (e) { } if (bytes && bytes.byteLength) await this.put('kv', key, { tag, __bytes: bytes, type: blob.type || 'image/jpeg' }); },
   async getPic(key) { const v = await this.get('kv', key).catch(() => null); if (!v) return null; return { tag: v.tag, blob: v.__bytes ? new Blob([v.__bytes], { type: v.type || 'image/jpeg' }) : v.blob || null }; },
   async get(store, key) {
-    if (this.mem[store].has(key)) return store === 'books' ? this.dec(Object.assign({}, this.mem[store].get(key))) : this.mem[store].get(key);
+    if (this.mem[store].has(key)) return store === 'books' ? this.dec(Object.assign({}, this.mem[store].get(key))) : this.aud(this.mem[store].get(key));
     if (!this.ok) return undefined;
-    try { const v = await this._do(store, 'readonly', s => s.get(key)); return store === 'books' ? this.dec(v) : v; } catch (e) { return undefined; }
+    try { const v = await this._do(store, 'readonly', s => s.get(key)); return store === 'books' ? this.dec(v) : this.aud(v); } catch (e) { return undefined; }
   },
+  // narrated audio is kept as plain bytes, like the covers: on the iPhone a stored audio file could come back broken
+  // ("not supported") and the passage went silent
+  aud(v) { return v && v.__ab ? new Blob([v.__ab], { type: v.type || '' }) : v; },
   async put(store, key, val) {
+    if (store === 'kv' && val instanceof Blob && /^au:/.test(String(key))) {
+      let bytes = null; try { bytes = await val.arrayBuffer(); } catch (e) { }
+      if (!bytes || !bytes.byteLength) return false;
+      val = { __ab: bytes, type: val.type || '' };
+    }
     if (store === 'books') {
       const raw = val; val = await this.enc(val); if (val === raw && raw) val = Object.assign({}, raw);
       // a saved cover is never lost by a later save: not when the phone could not read it at that moment (an iPhone storage hiccup),
