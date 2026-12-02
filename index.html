@@ -6291,6 +6291,57 @@ const VLog = {
     try { await Family.putJSON('diag/voz-' + GemTTS.devId() + '.json', { at: Date.now(), ua: navigator.userAgent, book: (Book.rec || {}).title, ch: Book.ch, log: this.list.slice(-300) }, 'Estante: registro da voz'); } catch (e) { }
   },
 };
+/* AI voice audio shared by the family: each passage, once made, is turned into a small MP3 and kept in the family library,
+   so the other phone plays it without asking Google again, and nothing is lost when a phone clears its own copy */
+const VShare = {
+  on() { return Voices.engine() === 'gemini' && typeof Family !== 'undefined' && Family.on && !!Book.rec; },
+  path(k, rec) { return 'vivo/' + AudioBook.key(rec || Book.rec) + '/' + String(k).replace(/[^A-Za-z0-9-]/g, '_') + '.mp3'; },
+  async fetch(k) {
+    if (!this.on()) return null;
+    try {
+      const r = await Family.api(Family.repo() + '/contents/' + this.path(k), { raw: true, ok404: true }); if (!r.ok) return null;
+      const b = await r.blob(); if (b.size < 1000) return null; VLog.add('trecho veio da estante da família'); return new Blob([b], { type: 'audio/mpeg' });
+    } catch (e) { return null; }
+  },
+  // the MP3 is made in the background (a separate worker), never slowing the voice
+  async worker() {
+    if (this.w) return this.w;
+    const lib = await (await fetch('lib/lame.min.js')).text();
+    const code = lib + `
+onmessage = e => {
+  const { id, buf } = e.data; try {
+    const dv = new DataView(buf), rate = dv.getUint32(24, true) || 24000, n = (buf.byteLength - 44) >> 1, pcm = new Int16Array(n);
+    for (let i = 0; i < n; i++) pcm[i] = dv.getInt16(44 + 2 * i, true);
+    const enc = new lamejs.Mp3Encoder(1, rate, 48), out = [];
+    for (let i = 0; i < n; i += 1152) { const b = enc.encodeBuffer(pcm.subarray(i, i + 1152)); if (b.length) out.push(b); }
+    const f = enc.flush(); if (f.length) out.push(f);
+    postMessage({ id, blob: new Blob(out, { type: 'audio/mpeg' }) });
+  } catch (err) { postMessage({ id, err: String(err) }); }
+};`;
+    this.w = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+    this.waiting = new Map(); this.n = 0;
+    this.w.onmessage = e => { const p = this.waiting.get(e.data.id); this.waiting.delete(e.data.id); if (p) e.data.err ? p.no(new Error(e.data.err)) : p.ok(e.data.blob); };
+    return this.w;
+  },
+  async mp3(wav) {
+    const w = await this.worker(), id = ++this.n, buf = await wav.arrayBuffer();
+    return new Promise((ok, no) => { this.waiting.set(id, { ok, no }); w.postMessage({ id, buf }, [buf]); });
+  },
+  // one at a time, in order: make the MP3, keep it on the phone in place of the big WAV, send it to the family library
+  save(k, wav) {
+    if (!this.on() || !wav || wav.type === 'audio/mpeg') return;
+    const rec = Book.rec;
+    this.q = (this.q || Promise.resolve()).then(async () => {
+      try {
+        const m = await this.mp3(wav);
+        await DB.put('kv', k, m).catch(() => { }); GemTTS.remember(k, m.size);
+        const u8 = new Uint8Array(await m.arrayBuffer()); let bin = ''; for (let i = 0; i < u8.length; i += 32768) bin += String.fromCharCode.apply(null, u8.subarray(i, i + 32768));
+        const r = await Family.api(Family.repo() + '/contents/' + this.path(k, rec), { method: 'PUT', ok404: true, body: JSON.stringify({ message: 'Estante: áudio narrado', content: btoa(bin) }) });
+        VLog.add('trecho guardado na estante da família ' + Math.round(m.size / 1024) + ' KB' + (r && r.ok ? '' : ' (' + (r && r.status) + ')'));
+      } catch (e) { VLog.add('não deu para guardar na família: ' + (e && e.message)); }
+    });
+  },
+};
 /* plays passages one after another, generating ahead and caching on the device */
 const NeuralPlayer = {
   audio: null, chunks: [], k: 0, ahead: new Map(), urls: [], token: 0, busy: false, behind: 0,
@@ -6387,8 +6438,9 @@ const NeuralPlayer = {
       if (Book.rec !== rec || !TTS.open) return;
       const lang = c.lang || TTS.lang(), k = this.key(c, voice);
       if (await DB.get('kv', k).catch(() => null)) continue;
-      const b = await Voices.synth(c.t, speak, lang, null); try { localStorage.setItem('tom:' + k, '1'); } catch (e) { }
-      await DB.put('kv', k, b).catch(() => { }); GemTTS.remember(k, b.size);
+      const got = await VShare.fetch(k); if (got) { await DB.put('kv', k, got).catch(() => { }); GemTTS.remember(k, got.size); continue; }
+      const b = await Voices.synth(c.t, speak, lang, null);
+      await DB.put('kv', k, b).catch(() => { }); GemTTS.remember(k, b.size); VShare.save(k, b);
     }
     (this.prepped = this.prepped || new Set()).add(done);
   },
@@ -6419,7 +6471,8 @@ const NeuralPlayer = {
         if (fx === 'bad') { DB.del('kv', k).catch(() => { }); b = null; }
         else { if (fx) { b = fx; DB.put('kv', k, b).catch(() => { }); } this.ok.add(k); }
       }
-      if (!b) { try { localStorage.setItem('tom:' + k, '1'); } catch (e) { } b = await Voices.synth(c.t, voice, lang, show ? pc => TTS.loading(pc) : null); DB.put('kv', k, b).then(() => { if (Voices.engine() === 'gemini') GemTTS.remember(k, b.size); }).catch(() => { }); }
+      if (!b && (b = await VShare.fetch(k))) { DB.put('kv', k, b).catch(() => { }); GemTTS.remember(k, b.size); }
+      if (!b) { b = await Voices.synth(c.t, voice, lang, show ? pc => TTS.loading(pc) : null); DB.put('kv', k, b).then(() => { if (Voices.engine() === 'gemini') GemTTS.remember(k, b.size); }).catch(() => { }); VShare.save(k, b); }
       return b;
     })();
     this.ahead.set(i, p); p.catch(() => this.ahead.delete(i));
@@ -6485,7 +6538,7 @@ const NeuralPlayer = {
     if (wasAhead && this.k > 0 && Date.now() - waitFrom > 2500 && ++this.behind === 2 && !this.toldBehind) { this.toldBehind = true; toast(t('vozBehind'), 7000); }
     if (tok !== this.token || !TTS.playing) return;
     // a fresh copy of the audio: Safari sometimes stalls forever on audio read straight out of the phone's storage
-    try { b = new Blob([await b.arrayBuffer()], { type: 'audio/wav' }); } catch (e) { }
+    try { b = new Blob([await b.arrayBuffer()], { type: b.type || 'audio/wav' }); } catch (e) { }
     if (tok !== this.token || !TTS.playing) return;
     const u = URL.createObjectURL(b); this.urls.push(u); if (this.urls.length > 6) URL.revokeObjectURL(this.urls.shift());
     const a = this.audio; this.silent = false; a.ontimeupdate = null; a.src = u; a.playbackRate = S.ttsRate || 1;
@@ -6502,7 +6555,7 @@ const NeuralPlayer = {
       if (tok !== this.token || !TTS.playing || this.k !== k0 || a.currentTime > from0 + 0.05) return;
       VLog.add('áudio parado no começo do trecho ' + k0 + ': carregando de novo (' + n + ')');
       if (n > 2) { this.start(++this.token); return; }
-      try { const b2 = new Blob([await b.arrayBuffer()], { type: 'audio/wav' }), u2 = URL.createObjectURL(b2); this.urls.push(u2); a.src = u2; a.playbackRate = S.ttsRate || 1; if (from0) { try { a.currentTime = from0; } catch (e) { } } await a.play(); } catch (e) { VLog.add('recarga falhou ' + (e && e.name)); }
+      try { const b2 = new Blob([await b.arrayBuffer()], { type: b.type || 'audio/wav' }), u2 = URL.createObjectURL(b2); this.urls.push(u2); a.src = u2; a.playbackRate = S.ttsRate || 1; if (from0) { try { a.currentTime = from0; } catch (e) { } } await a.play(); } catch (e) { VLog.add('recarga falhou ' + (e && e.name)); }
       watch(n + 1);
     }, 4000);
     watch(1);
@@ -7725,7 +7778,8 @@ const GemTTS = {
   // Returns the fixed audio, 'bad' if it has static in the middle (made again), or null when it is fine.
   async fixBlob(blob, voice) {
     try {
-      const buf = await blob.arrayBuffer(); if (buf.byteLength < 48) return null;
+      if (blob.type === 'audio/mpeg') return null; // (MP3: already checked when it was made)
+      const buf = await blob.arrayBuffer(); if (buf.byteLength < 48 || new TextDecoder().decode(new Uint8Array(buf, 0, 4)) !== 'RIFF') return null;
       const dv = new DataView(buf), rate = dv.getUint32(24, true) || 24000, n = (buf.byteLength - 44) >> 1, f = new Float32Array(n);
       for (let i = 0; i < n; i++) f[i] = dv.getInt16(44 + i * 2, true) / 32768;
       // the tail: from the last 0.6 s, find where loud noise starts (20 ms frames) and cut there

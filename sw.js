@@ -1,6 +1,6 @@
 // Estante: funciona sem internet e se atualiza sozinho
-const VERSION = 'estante-202612020828';
-const SHELL = ['./', 'index.html', 'manifest.webmanifest', 'lib/icon-180.png', 'lib/icon-192.png', 'lib/icon-512.png'];
+const VERSION = 'estante-202612020834';
+const SHELL = ['./', 'index.html', 'manifest.webmanifest', 'lib/icon-180.png', 'lib/icon-192.png', 'lib/icon-512.png', 'lib/lame.min.js'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
 });

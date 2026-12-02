@@ -265,7 +265,8 @@ const GemTTS = {
   // Returns the fixed audio, 'bad' if it has static in the middle (made again), or null when it is fine.
   async fixBlob(blob, voice) {
     try {
-      const buf = await blob.arrayBuffer(); if (buf.byteLength < 48) return null;
+      if (blob.type === 'audio/mpeg') return null; // (MP3: already checked when it was made)
+      const buf = await blob.arrayBuffer(); if (buf.byteLength < 48 || new TextDecoder().decode(new Uint8Array(buf, 0, 4)) !== 'RIFF') return null;
       const dv = new DataView(buf), rate = dv.getUint32(24, true) || 24000, n = (buf.byteLength - 44) >> 1, f = new Float32Array(n);
       for (let i = 0; i < n; i++) f[i] = dv.getInt16(44 + i * 2, true) / 32768;
       // the tail: from the last 0.6 s, find where loud noise starts (20 ms frames) and cut there
