@@ -396,8 +396,25 @@ const Book = {
   },
   tocLabel(ch) {
     let lab = '';
-    for (const e of this.data.toc) { if (e.idx < ch) lab = e.label; else if (e.idx === ch) return e.label; }
-    return lab;
+    for (const e of this.data.toc) { if (e.idx < ch) lab = e.label; else if (e.idx === ch) { lab = e.label; break; } }
+    return this.trLabel(lab);
+  },
+  // a book read translated: the chapter names (table of contents, player) in the translation too, made once and kept
+  trLabel(lab) {
+    const rec = this.rec; if (!lab || !rec || Trans.mode(rec) === 'orig') return lab;
+    const key = 'toctr:' + rec.id + ':' + Trans.target(rec);
+    if (!this.tocTr || this.tocTr.key !== key) {
+      this.tocTr = { key, map: null };
+      DB.get('kv', key).then(async m => {
+        if (m) { this.tocTr.map = m; TTS.ui && TTS.ui(); return; }
+        const labels = [...new Set(this.data.toc.map(e => e.label).filter(Boolean))];
+        const out = await Trans.translateTexts(rec, labels).catch(() => null);
+        if (!out) return;
+        const map = {}; labels.forEach((l, i) => { if (out[i]) map[l] = out[i]; });
+        this.tocTr.map = map; DB.put('kv', key, map).catch(() => { }); TTS.ui && TTS.ui();
+      }).catch(() => { });
+    }
+    return (this.tocTr.map && this.tocTr.map[lab]) || lab;
   },
   pct() {
     const sz = this.data.spine[this.ch].size;
@@ -594,7 +611,7 @@ const Book = {
           if (tab === 'toc') {
             const toc = this.data.toc.length ? this.data.toc : this.data.spine.map((x, i) => ({ label: t('part') + ' ' + (i + 1), idx: i, depth: 0 }));
             const curLabel = this.tocLabel(this.ch);
-            for (const e of toc) L.append(el('button', { class: 'li' + (e.idx === this.ch && e.label === curLabel ? ' cur' : ''), style: { paddingLeft: (4 + e.depth * 18) + 'px' }, onclick: () => { Sheets.close(s); this.render(e.idx, e.frag ? { anchor: e.frag } : { frac: 0 }); } }, el('div', { class: 'lt', text: e.label })));
+            for (const e of toc) L.append(el('button', { class: 'li' + (e.idx === this.ch && this.trLabel(e.label) === curLabel ? ' cur' : ''), style: { paddingLeft: (4 + e.depth * 18) + 'px' }, onclick: () => { Sheets.close(s); this.render(e.idx, e.frag ? { anchor: e.frag } : { frac: 0 }); } }, el('div', { class: 'lt', text: this.trLabel(e.label) })));
           } else if (tab === 'bm') {
             const bms = this.rec.bookmarks || [];
             if (!bms.length) L.append(el('div', { class: 'empty-l', text: t('noBookmarks') }));

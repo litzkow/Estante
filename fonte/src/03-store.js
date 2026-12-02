@@ -76,7 +76,14 @@ const DB = {
     try { const v = await this._do(store, 'readonly', s => s.get(key)); return store === 'books' ? this.dec(v) : v; } catch (e) { return undefined; }
   },
   async put(store, key, val) {
-    if (store === 'books') val = await this.enc(val);
+    if (store === 'books') {
+      const raw = val; val = await this.enc(val);
+      // a cover the phone could not read at this moment (an iPhone storage hiccup) never erases the cover already saved
+      for (const k of ['cover', 'coverEn']) if (raw && raw[k] instanceof Blob && val[k] === null) {
+        let old = null; try { old = this.ok ? await this._do(store, 'readonly', s => s.get(key)) : this.mem[store].get(key); } catch (e) { }
+        if (old && old[k]) val[k] = old[k]; else delete val[k];
+      }
+    }
     if (this.ok) {
       try { await this._do(store, 'readwrite', s => s.put(val, key)); this.mem[store].delete(key); return true; }
       catch (e) { console.warn('put falhou', store, e); }

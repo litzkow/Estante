@@ -395,7 +395,7 @@ const TTS = {
       for (const e of itens) {
         const atual = e.idx === Book.ch, falta = pronto && !pronto.has(e.idx);
         b.append(el('button', { class: 'fp-chrow' + (atual ? ' on' : '') + (falta ? ' off' : ''), onclick: () => { Sheets.close(); this.goChapter(e.idx); } },
-          el('span', { class: 'fp-chname', text: /^\d{1,3}\.?$/.test(niceLabel(e.label)) ? t('fpChN', { n: parseInt(niceLabel(e.label)) }) : (niceLabel(e.label) || t('fpChN', { n: e.idx + 1 })) }),
+          el('span', { class: 'fp-chname', text: /^\d{1,3}\.?$/.test(niceLabel(e.label)) ? t('fpChN', { n: parseInt(niceLabel(e.label)) }) : (niceLabel(Book.trLabel(e.label)) || t('fpChN', { n: e.idx + 1 })) }),
           el('span', { class: 'fp-chst', text: atual ? (this.playing ? t('fpPlaying') : t('fpHere')) : falta ? t('fpNotYet') : '' })));
       }
       setTimeout(() => { const on = b.querySelector('.fp-chrow.on'); if (on) on.scrollIntoView({ block: 'center' }); }, 60);

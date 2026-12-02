@@ -1349,7 +1349,14 @@ const DB = {
     try { const v = await this._do(store, 'readonly', s => s.get(key)); return store === 'books' ? this.dec(v) : v; } catch (e) { return undefined; }
   },
   async put(store, key, val) {
-    if (store === 'books') val = await this.enc(val);
+    if (store === 'books') {
+      const raw = val; val = await this.enc(val);
+      // a cover the phone could not read at this moment (an iPhone storage hiccup) never erases the cover already saved
+      for (const k of ['cover', 'coverEn']) if (raw && raw[k] instanceof Blob && val[k] === null) {
+        let old = null; try { old = this.ok ? await this._do(store, 'readonly', s => s.get(key)) : this.mem[store].get(key); } catch (e) { }
+        if (old && old[k]) val[k] = old[k]; else delete val[k];
+      }
+    }
     if (this.ok) {
       try { await this._do(store, 'readwrite', s => s.put(val, key)); this.mem[store].delete(key); return true; }
       catch (e) { console.warn('put falhou', store, e); }
@@ -4373,8 +4380,25 @@ const Book = {
   },
   tocLabel(ch) {
     let lab = '';
-    for (const e of this.data.toc) { if (e.idx < ch) lab = e.label; else if (e.idx === ch) return e.label; }
-    return lab;
+    for (const e of this.data.toc) { if (e.idx < ch) lab = e.label; else if (e.idx === ch) { lab = e.label; break; } }
+    return this.trLabel(lab);
+  },
+  // a book read translated: the chapter names (table of contents, player) in the translation too, made once and kept
+  trLabel(lab) {
+    const rec = this.rec; if (!lab || !rec || Trans.mode(rec) === 'orig') return lab;
+    const key = 'toctr:' + rec.id + ':' + Trans.target(rec);
+    if (!this.tocTr || this.tocTr.key !== key) {
+      this.tocTr = { key, map: null };
+      DB.get('kv', key).then(async m => {
+        if (m) { this.tocTr.map = m; TTS.ui && TTS.ui(); return; }
+        const labels = [...new Set(this.data.toc.map(e => e.label).filter(Boolean))];
+        const out = await Trans.translateTexts(rec, labels).catch(() => null);
+        if (!out) return;
+        const map = {}; labels.forEach((l, i) => { if (out[i]) map[l] = out[i]; });
+        this.tocTr.map = map; DB.put('kv', key, map).catch(() => { }); TTS.ui && TTS.ui();
+      }).catch(() => { });
+    }
+    return (this.tocTr.map && this.tocTr.map[lab]) || lab;
   },
   pct() {
     const sz = this.data.spine[this.ch].size;
@@ -4571,7 +4595,7 @@ const Book = {
           if (tab === 'toc') {
             const toc = this.data.toc.length ? this.data.toc : this.data.spine.map((x, i) => ({ label: t('part') + ' ' + (i + 1), idx: i, depth: 0 }));
             const curLabel = this.tocLabel(this.ch);
-            for (const e of toc) L.append(el('button', { class: 'li' + (e.idx === this.ch && e.label === curLabel ? ' cur' : ''), style: { paddingLeft: (4 + e.depth * 18) + 'px' }, onclick: () => { Sheets.close(s); this.render(e.idx, e.frag ? { anchor: e.frag } : { frac: 0 }); } }, el('div', { class: 'lt', text: e.label })));
+            for (const e of toc) L.append(el('button', { class: 'li' + (e.idx === this.ch && this.trLabel(e.label) === curLabel ? ' cur' : ''), style: { paddingLeft: (4 + e.depth * 18) + 'px' }, onclick: () => { Sheets.close(s); this.render(e.idx, e.frag ? { anchor: e.frag } : { frac: 0 }); } }, el('div', { class: 'lt', text: this.trLabel(e.label) })));
           } else if (tab === 'bm') {
             const bms = this.rec.bookmarks || [];
             if (!bms.length) L.append(el('div', { class: 'empty-l', text: t('noBookmarks') }));
@@ -5739,7 +5763,7 @@ const TTS = {
       for (const e of itens) {
         const atual = e.idx === Book.ch, falta = pronto && !pronto.has(e.idx);
         b.append(el('button', { class: 'fp-chrow' + (atual ? ' on' : '') + (falta ? ' off' : ''), onclick: () => { Sheets.close(); this.goChapter(e.idx); } },
-          el('span', { class: 'fp-chname', text: /^\d{1,3}\.?$/.test(niceLabel(e.label)) ? t('fpChN', { n: parseInt(niceLabel(e.label)) }) : (niceLabel(e.label) || t('fpChN', { n: e.idx + 1 })) }),
+          el('span', { class: 'fp-chname', text: /^\d{1,3}\.?$/.test(niceLabel(e.label)) ? t('fpChN', { n: parseInt(niceLabel(e.label)) }) : (niceLabel(Book.trLabel(e.label)) || t('fpChN', { n: e.idx + 1 })) }),
           el('span', { class: 'fp-chst', text: atual ? (this.playing ? t('fpPlaying') : t('fpHere')) : falta ? t('fpNotYet') : '' })));
       }
       setTimeout(() => { const on = b.querySelector('.fp-chrow.on'); if (on) on.scrollIntoView({ block: 'center' }); }, 60);
