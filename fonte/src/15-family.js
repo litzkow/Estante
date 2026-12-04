@@ -111,7 +111,7 @@ const Family = {
           const get = async path => {
             let bl = covers.get(path);
             if (!bl) { const r = await this.api(this.repo() + '/contents/' + path.split('/').map(encodeURIComponent).join('/'), { raw: true, ok404: true }); bl = r.ok ? await r.blob() : null; if (bl) covers.set(path, bl); }
-            return bl && bl.size > 2000 ? new Blob([bl], { type: 'image/jpeg' }) : null;
+            if (!bl || bl.size < 2000) return null; const buf = await bl.arrayBuffer(); return DB.isImg(buf) ? new Blob([buf], { type: 'image/jpeg' }) : null; // (the picture itself, in memory)
           };
           const main = await get(cvr.pt || cvr.en), en = cvr.en && cvr.pt ? await get(cvr.en) : null;
           if (main) { b.cover = main; b.coverEn = en || null; b.cv = cvTag; dirty = true; }

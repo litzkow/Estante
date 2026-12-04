@@ -1330,13 +1330,24 @@ const DB = {
   // iPhone bug: a picture read from the database and saved back can turn unreadable.
   // So book covers are kept as plain bytes and turned into a picture again when read.
   // (coverEn: the same book's cover in English, shown when the app is in English)
-  dec(v) { if (v) for (const k of ['cover', 'coverEn']) if (v[k] && v[k].__bytes) v[k] = new Blob([v[k].__bytes], { type: v[k].type || 'image/jpeg' }); return v; },
+  // a cover is a real picture (JPEG, PNG, WebP, GIF) or nothing: a broken one is dropped, and the family library brings it back
+  isImg(buf) {
+    try { const u = new Uint8Array(buf, 0, Math.min(12, buf.byteLength)); if (u.length < 12) return false;
+      return (u[0] === 0xFF && u[1] === 0xD8) || (u[0] === 0x89 && u[1] === 0x50) || (u[0] === 0x47 && u[1] === 0x49) || (u[0] === 0x52 && u[1] === 0x49 && u[8] === 0x57 && u[9] === 0x45); } catch (e) { return false; }
+  },
+  dec(v) {
+    if (v) for (const k of ['cover', 'coverEn']) if (v[k] && v[k].__bytes) {
+      if (this.isImg(v[k].__bytes)) v[k] = new Blob([v[k].__bytes], { type: v[k].type || 'image/jpeg' });
+      else { v[k] = null; if (k === 'cover') v.cv = null; }
+    }
+    return v;
+  },
   async enc(v) {
     if (!v || !(v.cover instanceof Blob || v.coverEn instanceof Blob)) return v;
     const o = Object.assign({}, v);
     for (const k of ['cover', 'coverEn']) if (v[k] instanceof Blob) {
       let bytes = null; try { bytes = await v[k].arrayBuffer(); } catch (e) { }
-      o[k] = bytes && bytes.byteLength ? { __bytes: bytes, type: v[k].type } : null;
+      o[k] = bytes && bytes.byteLength && this.isImg(bytes) ? { __bytes: bytes, type: v[k].type } : null;
     }
     return o;
   },
@@ -1365,11 +1376,11 @@ const DB = {
       let old;
       for (const k of ['cover', 'coverEn']) if (raw && !(val[k] && val[k].__bytes)) {
         if (old === undefined) { old = null; try { old = this.ok ? await this._do(store, 'readonly', s => s.get(key)) : this.mem[store].get(key); } catch (e) { } }
-        if (old && old[k] && old[k].__bytes) {
+        if (old && old[k] && old[k].__bytes && this.isImg(old[k].__bytes)) {
           val[k] = old[k];
           try { raw[k] = new Blob([old[k].__bytes], { type: old[k].type || 'image/jpeg' }); } catch (e) { }
           if (k === 'cover' && old.cv) { val.cv = old.cv; raw.cv = old.cv; }
-        } else if (raw[k] instanceof Blob) delete val[k];
+        } else if (raw[k] instanceof Blob) { delete val[k]; if (k === 'cover') val.cv = null; } // (fetched again from the family library)
       }
     }
     if (this.ok) {
@@ -5762,9 +5773,21 @@ const TTS = {
     fp.querySelector('.fp-chn').textContent = Book.data ? t('fpChOf', { i: Book.ch + 1, n: Book.data.count }) : '';
     fp.querySelector('.fp-speed b').textContent = this.rateTxt();
     const cv = fp.querySelector('.fp-cover'), mc = $('#tts-bar .mp-cover');
-    if (this.coverFor !== rec.id) {
-      this.coverFor = rec.id; if (this.coverUrl) URL.revokeObjectURL(this.coverUrl); this.coverUrl = recCover(rec) instanceof Blob ? URL.createObjectURL(recCover(rec)) : null;
-      for (const c of [cv, mc]) { c.replaceChildren(this.coverUrl ? el('img', { src: this.coverUrl, alt: '' }) : el('span', { class: 'fp-nocover', text: (bTitle(rec) || '?').slice(0, 1) })); }
+    // (also when the cover itself arrives or changes while the book is open; a picture that will not open shows the letter
+    // and the book is read again from the phone, where a broken cover is dropped and fetched again)
+    const cb = recCover(rec) instanceof Blob ? recCover(rec) : null;
+    if (this.coverFor !== rec.id || this.coverBlob !== cb) {
+      this.coverFor = rec.id; this.coverBlob = cb; if (this.coverUrl) URL.revokeObjectURL(this.coverUrl); this.coverUrl = cb ? URL.createObjectURL(cb) : null;
+      const letter = () => el('span', { class: 'fp-nocover', text: (bTitle(rec) || '?').slice(0, 1) });
+      for (const c of [cv, mc]) {
+        if (!this.coverUrl) { c.replaceChildren(letter()); continue; }
+        const im = el('img', { src: this.coverUrl, alt: '' });
+        im.onerror = () => {
+          im.replaceWith(letter()); if (typeof VLog !== 'undefined') VLog.add('capa não abriu (' + (cb && cb.size) + ' bytes): relendo o livro');
+          if (!this.coverRetry) { this.coverRetry = true; DB.get('books', rec.id).then(fresh => { if (fresh && Book.rec && Book.rec.id === rec.id) { Book.rec.cover = fresh.cover || null; Book.rec.coverEn = fresh.coverEn || null; if (!fresh.cover) Book.rec.cv = null; this.coverBlob = undefined; } }).catch(() => { }); }
+        };
+        c.replaceChildren(im);
+      }
     }
   },
   async chapters() {
@@ -6502,13 +6525,26 @@ const NeuralPlayer = {
     let h = 0; const s = voice + '|' + (Voices.engine() === 'gemini' ? GemTTS.VER + '|' : '') + c.t; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return 'au:' + Voices.engine() + ':' + h; },
   // the copy on the phone would not play ("not supported"): thrown away and fetched again (family library, or Google), then it goes on.
   // Once per passage; returns false when it already tried (then the usual handling)
-  recover(tok, c, k0, why) {
+  recover(tok, c, k0, why, at) {
     if (tok !== this.token || !c || !TTS.playing) return false;
     const f = this.fixed = this.fixed || new Set(); if (f.has(c.t)) return false;
     f.add(c.t); this.recovering = true; this.sid = (this.sid || 0) + 1; VLog.add('trecho ' + k0 + ' não tocou (' + why + '): buscando de novo');
-    DB.del('kv', this.key(c, this.voice)).catch(() => { }); this.ahead.delete(k0);
+    DB.del('kv', this.key(c, this.voice)).catch(() => { }); this.ahead.delete(k0); if (at > 0) this.resumeAt = at;
     setTimeout(() => { this.recovering = false; if (tok === this.token && TTS.playing && this.k === k0) this.start(tok); }, 300);
     return true;
+  },
+  // a passage ready to hand to the iPhone's player: WAV in memory (an MP3 is decoded; a WAV is copied)
+  async playable(b) {
+    if (!b || b.size < 1000) throw new Error('vazio');
+    const buf = await b.arrayBuffer(), u = new Uint8Array(buf, 0, 4);
+    if (String.fromCharCode(u[0], u[1], u[2], u[3]) === 'RIFF') return new Blob([buf], { type: 'audio/wav' });
+    const C = window.OfflineAudioContext || window.webkitOfflineAudioContext; if (!C) return new Blob([buf], { type: 'audio/mpeg' });
+    const ctx = new C(1, 24000, 24000);
+    const ab = await new Promise((ok, no) => { const p = ctx.decodeAudioData(buf.slice(0), ok, no); if (p && p.then) p.then(ok, no); });
+    if (!ab || ab.duration < 0.3) throw new Error('áudio curto demais');
+    const ch = ab.getChannelData(0); let loud = 0; for (let i = 0; i < ch.length; i += 997) if (Math.abs(ch[i]) > 0.01) loud++;
+    if (loud < 3) throw new Error('áudio mudo');
+    return wavBlob(ch, ab.sampleRate);
   },
   // the audio really is audio: read in full (a broken stored copy fails here) and starts like WAV, MP3 or ID3
   async sound(b) {
@@ -6606,10 +6642,17 @@ const NeuralPlayer = {
     // the phone is generating slower than it reads: say so once, with what helps
     if (wasAhead && this.k > 0 && Date.now() - waitFrom > 2500 && ++this.behind === 2 && !this.toldBehind) { this.toldBehind = true; toast(t('vozBehind'), 7000); }
     if (tok !== this.token || !TTS.playing) return;
-    // a fresh copy of the audio: Safari sometimes stalls forever on audio read straight out of the phone's storage
-    try { b = new Blob([await b.arrayBuffer()], { type: b.type || 'audio/wav' }); } catch (e) { }
+    // played as plain WAV, made fresh in memory: the iPhone now and then stalls on an MP3 (the compact copy kept on the phone and in
+    // the family library) and only gives up minutes later. Turning it back into WAV takes a fraction of a second and also proves
+    // the copy is whole: one that cannot be opened is thrown away and fetched again right away
+    try { b = await this.playable(b); }
+    catch (e) {
+      VLog.add('cópia do trecho ' + this.k + ' não abre (' + (e && e.message) + '): buscando de novo');
+      DB.del('kv', this.key(c, this.voice)).catch(() => { }); this.ahead.delete(this.k);
+      try { b = await this.playable(await this.get(this.k, this.voice, this.lang, true)); } catch (e2) { VLog.add('ERRO trecho ' + this.k + ' ' + (e2 && e2.message)); if (tok === this.token) TTS.fail(e2); return; }
+    }
     if (tok !== this.token || !TTS.playing) return;
-    const u = URL.createObjectURL(b); this.urls.push(u); if (this.urls.length > 6) URL.revokeObjectURL(this.urls.shift());
+    const u = URL.createObjectURL(b); this.urls.push(u); if (this.urls.length > 3) URL.revokeObjectURL(this.urls.shift());
     this.cur = { tok, c, k: this.k };
     const a = this.audio; this.silent = false; a.ontimeupdate = null; a.src = u; a.playbackRate = S.ttsRate || 1;
     let at = this.resumeAt; this.resumeAt = 0; const frac = this.resumeFrac; this.resumeFrac = 0;
@@ -6626,6 +6669,7 @@ const NeuralPlayer = {
     const live = () => sid === this.sid && tok === this.token && TTS.playing && this.k === k0 && !(a.currentTime > from0 + 0.05);
     setTimeout(async () => {
       if (!live()) return;
+      if (this.recover(tok, c, k0, 'parado 5 s', from0)) return;
       VLog.add('áudio parado no começo do trecho ' + k0 + ': carregando de novo');
       reloads++;
       try { const u2 = URL.createObjectURL(b); this.urls.push(u2); this.silent = false; a.src = u2; a.playbackRate = S.ttsRate || 1; if (from0) { await new Promise(r => { a.addEventListener('loadedmetadata', r, { once: true }); setTimeout(r, 2000); }); try { a.currentTime = from0; } catch (e) { } } a.play().catch(() => { }); } catch (e) { VLog.add('recarga falhou ' + (e && e.name)); }
@@ -6776,7 +6820,7 @@ const NeuralPlayer = {
     if (!('mediaSession' in navigator) || !window.MediaMetadata) return;
     try {
       const rec = Book.rec || {}; const art = [];
-      if (recCover(rec) instanceof Blob) { if (!this.coverUrl || this.coverFor !== rec.id) { this.coverUrl = URL.createObjectURL(recCover(rec)); this.coverFor = rec.id; } art.push({ src: this.coverUrl, sizes: '512x512', type: recCover(rec).type || 'image/jpeg' }); }
+      if (recCover(rec) instanceof Blob) { if (!this.coverUrl || this.coverFor !== rec.id || this.coverBlob !== recCover(rec)) { if (this.coverUrl) URL.revokeObjectURL(this.coverUrl); this.coverUrl = URL.createObjectURL(recCover(rec)); this.coverFor = rec.id; this.coverBlob = recCover(rec); } art.push({ src: this.coverUrl, sizes: '512x512', type: recCover(rec).type || 'image/jpeg' }); }
       navigator.mediaSession.metadata = new MediaMetadata({ title: niceLabel(Book.tocLabel ? Book.tocLabel(Book.ch) : '') || bTitle(rec), artist: rec.author || '', album: bTitle(rec) || '', artwork: art });
     } catch (e) { }
   },
@@ -7120,7 +7164,7 @@ const Family = {
           const get = async path => {
             let bl = covers.get(path);
             if (!bl) { const r = await this.api(this.repo() + '/contents/' + path.split('/').map(encodeURIComponent).join('/'), { raw: true, ok404: true }); bl = r.ok ? await r.blob() : null; if (bl) covers.set(path, bl); }
-            return bl && bl.size > 2000 ? new Blob([bl], { type: 'image/jpeg' }) : null;
+            if (!bl || bl.size < 2000) return null; const buf = await bl.arrayBuffer(); return DB.isImg(buf) ? new Blob([buf], { type: 'image/jpeg' }) : null; // (the picture itself, in memory)
           };
           const main = await get(cvr.pt || cvr.en), en = cvr.en && cvr.pt ? await get(cvr.en) : null;
           if (main) { b.cover = main; b.coverEn = en || null; b.cv = cvTag; dirty = true; }

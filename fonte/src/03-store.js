@@ -57,13 +57,24 @@ const DB = {
   // iPhone bug: a picture read from the database and saved back can turn unreadable.
   // So book covers are kept as plain bytes and turned into a picture again when read.
   // (coverEn: the same book's cover in English, shown when the app is in English)
-  dec(v) { if (v) for (const k of ['cover', 'coverEn']) if (v[k] && v[k].__bytes) v[k] = new Blob([v[k].__bytes], { type: v[k].type || 'image/jpeg' }); return v; },
+  // a cover is a real picture (JPEG, PNG, WebP, GIF) or nothing: a broken one is dropped, and the family library brings it back
+  isImg(buf) {
+    try { const u = new Uint8Array(buf, 0, Math.min(12, buf.byteLength)); if (u.length < 12) return false;
+      return (u[0] === 0xFF && u[1] === 0xD8) || (u[0] === 0x89 && u[1] === 0x50) || (u[0] === 0x47 && u[1] === 0x49) || (u[0] === 0x52 && u[1] === 0x49 && u[8] === 0x57 && u[9] === 0x45); } catch (e) { return false; }
+  },
+  dec(v) {
+    if (v) for (const k of ['cover', 'coverEn']) if (v[k] && v[k].__bytes) {
+      if (this.isImg(v[k].__bytes)) v[k] = new Blob([v[k].__bytes], { type: v[k].type || 'image/jpeg' });
+      else { v[k] = null; if (k === 'cover') v.cv = null; }
+    }
+    return v;
+  },
   async enc(v) {
     if (!v || !(v.cover instanceof Blob || v.coverEn instanceof Blob)) return v;
     const o = Object.assign({}, v);
     for (const k of ['cover', 'coverEn']) if (v[k] instanceof Blob) {
       let bytes = null; try { bytes = await v[k].arrayBuffer(); } catch (e) { }
-      o[k] = bytes && bytes.byteLength ? { __bytes: bytes, type: v[k].type } : null;
+      o[k] = bytes && bytes.byteLength && this.isImg(bytes) ? { __bytes: bytes, type: v[k].type } : null;
     }
     return o;
   },
@@ -92,11 +103,11 @@ const DB = {
       let old;
       for (const k of ['cover', 'coverEn']) if (raw && !(val[k] && val[k].__bytes)) {
         if (old === undefined) { old = null; try { old = this.ok ? await this._do(store, 'readonly', s => s.get(key)) : this.mem[store].get(key); } catch (e) { } }
-        if (old && old[k] && old[k].__bytes) {
+        if (old && old[k] && old[k].__bytes && this.isImg(old[k].__bytes)) {
           val[k] = old[k];
           try { raw[k] = new Blob([old[k].__bytes], { type: old[k].type || 'image/jpeg' }); } catch (e) { }
           if (k === 'cover' && old.cv) { val.cv = old.cv; raw.cv = old.cv; }
-        } else if (raw[k] instanceof Blob) delete val[k];
+        } else if (raw[k] instanceof Blob) { delete val[k]; if (k === 'cover') val.cv = null; } // (fetched again from the family library)
       }
     }
     if (this.ok) {

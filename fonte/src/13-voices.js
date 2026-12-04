@@ -269,13 +269,26 @@ const NeuralPlayer = {
     let h = 0; const s = voice + '|' + (Voices.engine() === 'gemini' ? GemTTS.VER + '|' : '') + c.t; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return 'au:' + Voices.engine() + ':' + h; },
   // the copy on the phone would not play ("not supported"): thrown away and fetched again (family library, or Google), then it goes on.
   // Once per passage; returns false when it already tried (then the usual handling)
-  recover(tok, c, k0, why) {
+  recover(tok, c, k0, why, at) {
     if (tok !== this.token || !c || !TTS.playing) return false;
     const f = this.fixed = this.fixed || new Set(); if (f.has(c.t)) return false;
     f.add(c.t); this.recovering = true; this.sid = (this.sid || 0) + 1; VLog.add('trecho ' + k0 + ' não tocou (' + why + '): buscando de novo');
-    DB.del('kv', this.key(c, this.voice)).catch(() => { }); this.ahead.delete(k0);
+    DB.del('kv', this.key(c, this.voice)).catch(() => { }); this.ahead.delete(k0); if (at > 0) this.resumeAt = at;
     setTimeout(() => { this.recovering = false; if (tok === this.token && TTS.playing && this.k === k0) this.start(tok); }, 300);
     return true;
+  },
+  // a passage ready to hand to the iPhone's player: WAV in memory (an MP3 is decoded; a WAV is copied)
+  async playable(b) {
+    if (!b || b.size < 1000) throw new Error('vazio');
+    const buf = await b.arrayBuffer(), u = new Uint8Array(buf, 0, 4);
+    if (String.fromCharCode(u[0], u[1], u[2], u[3]) === 'RIFF') return new Blob([buf], { type: 'audio/wav' });
+    const C = window.OfflineAudioContext || window.webkitOfflineAudioContext; if (!C) return new Blob([buf], { type: 'audio/mpeg' });
+    const ctx = new C(1, 24000, 24000);
+    const ab = await new Promise((ok, no) => { const p = ctx.decodeAudioData(buf.slice(0), ok, no); if (p && p.then) p.then(ok, no); });
+    if (!ab || ab.duration < 0.3) throw new Error('áudio curto demais');
+    const ch = ab.getChannelData(0); let loud = 0; for (let i = 0; i < ch.length; i += 997) if (Math.abs(ch[i]) > 0.01) loud++;
+    if (loud < 3) throw new Error('áudio mudo');
+    return wavBlob(ch, ab.sampleRate);
   },
   // the audio really is audio: read in full (a broken stored copy fails here) and starts like WAV, MP3 or ID3
   async sound(b) {
@@ -373,10 +386,17 @@ const NeuralPlayer = {
     // the phone is generating slower than it reads: say so once, with what helps
     if (wasAhead && this.k > 0 && Date.now() - waitFrom > 2500 && ++this.behind === 2 && !this.toldBehind) { this.toldBehind = true; toast(t('vozBehind'), 7000); }
     if (tok !== this.token || !TTS.playing) return;
-    // a fresh copy of the audio: Safari sometimes stalls forever on audio read straight out of the phone's storage
-    try { b = new Blob([await b.arrayBuffer()], { type: b.type || 'audio/wav' }); } catch (e) { }
+    // played as plain WAV, made fresh in memory: the iPhone now and then stalls on an MP3 (the compact copy kept on the phone and in
+    // the family library) and only gives up minutes later. Turning it back into WAV takes a fraction of a second and also proves
+    // the copy is whole: one that cannot be opened is thrown away and fetched again right away
+    try { b = await this.playable(b); }
+    catch (e) {
+      VLog.add('cópia do trecho ' + this.k + ' não abre (' + (e && e.message) + '): buscando de novo');
+      DB.del('kv', this.key(c, this.voice)).catch(() => { }); this.ahead.delete(this.k);
+      try { b = await this.playable(await this.get(this.k, this.voice, this.lang, true)); } catch (e2) { VLog.add('ERRO trecho ' + this.k + ' ' + (e2 && e2.message)); if (tok === this.token) TTS.fail(e2); return; }
+    }
     if (tok !== this.token || !TTS.playing) return;
-    const u = URL.createObjectURL(b); this.urls.push(u); if (this.urls.length > 6) URL.revokeObjectURL(this.urls.shift());
+    const u = URL.createObjectURL(b); this.urls.push(u); if (this.urls.length > 3) URL.revokeObjectURL(this.urls.shift());
     this.cur = { tok, c, k: this.k };
     const a = this.audio; this.silent = false; a.ontimeupdate = null; a.src = u; a.playbackRate = S.ttsRate || 1;
     let at = this.resumeAt; this.resumeAt = 0; const frac = this.resumeFrac; this.resumeFrac = 0;
@@ -393,6 +413,7 @@ const NeuralPlayer = {
     const live = () => sid === this.sid && tok === this.token && TTS.playing && this.k === k0 && !(a.currentTime > from0 + 0.05);
     setTimeout(async () => {
       if (!live()) return;
+      if (this.recover(tok, c, k0, 'parado 5 s', from0)) return;
       VLog.add('áudio parado no começo do trecho ' + k0 + ': carregando de novo');
       reloads++;
       try { const u2 = URL.createObjectURL(b); this.urls.push(u2); this.silent = false; a.src = u2; a.playbackRate = S.ttsRate || 1; if (from0) { await new Promise(r => { a.addEventListener('loadedmetadata', r, { once: true }); setTimeout(r, 2000); }); try { a.currentTime = from0; } catch (e) { } } a.play().catch(() => { }); } catch (e) { VLog.add('recarga falhou ' + (e && e.name)); }
@@ -543,7 +564,7 @@ const NeuralPlayer = {
     if (!('mediaSession' in navigator) || !window.MediaMetadata) return;
     try {
       const rec = Book.rec || {}; const art = [];
-      if (recCover(rec) instanceof Blob) { if (!this.coverUrl || this.coverFor !== rec.id) { this.coverUrl = URL.createObjectURL(recCover(rec)); this.coverFor = rec.id; } art.push({ src: this.coverUrl, sizes: '512x512', type: recCover(rec).type || 'image/jpeg' }); }
+      if (recCover(rec) instanceof Blob) { if (!this.coverUrl || this.coverFor !== rec.id || this.coverBlob !== recCover(rec)) { if (this.coverUrl) URL.revokeObjectURL(this.coverUrl); this.coverUrl = URL.createObjectURL(recCover(rec)); this.coverFor = rec.id; this.coverBlob = recCover(rec); } art.push({ src: this.coverUrl, sizes: '512x512', type: recCover(rec).type || 'image/jpeg' }); }
       navigator.mediaSession.metadata = new MediaMetadata({ title: niceLabel(Book.tocLabel ? Book.tocLabel(Book.ch) : '') || bTitle(rec), artist: rec.author || '', album: bTitle(rec) || '', artwork: art });
     } catch (e) { }
   },

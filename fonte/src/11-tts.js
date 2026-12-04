@@ -379,9 +379,21 @@ const TTS = {
     fp.querySelector('.fp-chn').textContent = Book.data ? t('fpChOf', { i: Book.ch + 1, n: Book.data.count }) : '';
     fp.querySelector('.fp-speed b').textContent = this.rateTxt();
     const cv = fp.querySelector('.fp-cover'), mc = $('#tts-bar .mp-cover');
-    if (this.coverFor !== rec.id) {
-      this.coverFor = rec.id; if (this.coverUrl) URL.revokeObjectURL(this.coverUrl); this.coverUrl = recCover(rec) instanceof Blob ? URL.createObjectURL(recCover(rec)) : null;
-      for (const c of [cv, mc]) { c.replaceChildren(this.coverUrl ? el('img', { src: this.coverUrl, alt: '' }) : el('span', { class: 'fp-nocover', text: (bTitle(rec) || '?').slice(0, 1) })); }
+    // (also when the cover itself arrives or changes while the book is open; a picture that will not open shows the letter
+    // and the book is read again from the phone, where a broken cover is dropped and fetched again)
+    const cb = recCover(rec) instanceof Blob ? recCover(rec) : null;
+    if (this.coverFor !== rec.id || this.coverBlob !== cb) {
+      this.coverFor = rec.id; this.coverBlob = cb; if (this.coverUrl) URL.revokeObjectURL(this.coverUrl); this.coverUrl = cb ? URL.createObjectURL(cb) : null;
+      const letter = () => el('span', { class: 'fp-nocover', text: (bTitle(rec) || '?').slice(0, 1) });
+      for (const c of [cv, mc]) {
+        if (!this.coverUrl) { c.replaceChildren(letter()); continue; }
+        const im = el('img', { src: this.coverUrl, alt: '' });
+        im.onerror = () => {
+          im.replaceWith(letter()); if (typeof VLog !== 'undefined') VLog.add('capa não abriu (' + (cb && cb.size) + ' bytes): relendo o livro');
+          if (!this.coverRetry) { this.coverRetry = true; DB.get('books', rec.id).then(fresh => { if (fresh && Book.rec && Book.rec.id === rec.id) { Book.rec.cover = fresh.cover || null; Book.rec.coverEn = fresh.coverEn || null; if (!fresh.cover) Book.rec.cv = null; this.coverBlob = undefined; } }).catch(() => { }); }
+        };
+        c.replaceChildren(im);
+      }
     }
   },
   async chapters() {
