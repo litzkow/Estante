@@ -102,7 +102,7 @@ const TTS = {
     try {
       const a = NeuralPlayer.audio; if (NeuralPlayer.unlocked && a.src) return;
       if (!this.silentUrl) this.silentUrl = URL.createObjectURL(wavBlob(new Float32Array(4800), 16000));
-      NeuralPlayer.silent = true; a.src = this.silentUrl;
+      NeuralPlayer.silent = true; a.ontimeupdate = null; NeuralPlayer.handoff = 0; NeuralPlayer.tailSec = 0; a.src = this.silentUrl;
       a.play().then(() => { NeuralPlayer.unlocked = true; }).catch(() => { });
     } catch (e) { }
   },

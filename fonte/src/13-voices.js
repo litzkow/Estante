@@ -88,7 +88,7 @@ const VLog = {
   list: [],
   init() { if (this.on) return; this.on = true; document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && this.list.length) { clearTimeout(this.tm); this.send(); } }); },
   add(...a) {
-    const line = new Date().toISOString().slice(11, 19) + ' ' + a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' ');
+    const line = new Date().toISOString().slice(11, 19) + ' ' + a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' ') + (document.visibilityState === 'hidden' ? ' [tela bloqueada]' : '');
     this.init(); this.list.push(line); if (this.list.length > 300) this.list.shift(); console.log('[voz]', line);
     clearTimeout(this.tm); this.tm = setTimeout(() => this.send(), 4000);
   },
@@ -154,7 +154,7 @@ const NeuralPlayer = {
   init() {
     if (this.audio) return;
     const a = this.audio = new Audio(); a.preload = 'auto'; a.setAttribute('playsinline', ''); a.preservesPitch = true;
-    const done = () => { if (this.announcing) return; if (this.silent) { this.silent = false; return; } if (TTS.playing && TTS.engineAudio() && !this.loadingNow) this.next(); };
+    const done = () => { if (this.announcing) return; if (this.handoff && !this.ab) return; if (this.silent) { this.silent = false; return; } if (TTS.playing && TTS.engineAudio() && !this.loadingNow) this.next(); };
     a.addEventListener('ended', () => VLog.add('ended k=' + this.k + ' t=' + a.currentTime.toFixed(1)));
     for (const ev of ['play', 'playing', 'pause', 'stalled', 'waiting', 'emptied']) a.addEventListener(ev, () => VLog.add(ev + ' k=' + this.k + ' t=' + a.currentTime.toFixed(1) + ' d=' + (a.duration || 0).toFixed(1) + ' silent=' + !!this.silent));
     a.addEventListener('error', () => VLog.add('ERRO áudio ' + (a.error && a.error.code) + ' k=' + this.k));
@@ -172,7 +172,8 @@ const NeuralPlayer = {
   // passages of whole sentences, up to ~220 characters, never mixing languages (the voice model reads short input fully)
   build() {
     this.chunks = (Voices.engine() === 'gemini' && this.fromLay(Book.ch, TTS.segs)) || this.chunkify(TTS.segs);
-    this.ahead.clear(); for (const u of this.urls) URL.revokeObjectURL(u); this.urls = [];
+    // (the passage still playing, or its silent tail, keeps its audio: the next chapter starts while it plays)
+    const cur = this.audio && this.audio.src; this.ahead.clear(); for (const u of this.urls) if (u !== cur) URL.revokeObjectURL(u); this.urls = this.urls.filter(u => u === cur);
     if (this.long) { URL.revokeObjectURL(this.long.url); this.long = null; if (this.audio) this.audio.ontimeupdate = null; }
   },
   // startAt: where you are starting to listen in the middle of a chapter; a short passage starts exactly there, so the voice begins in seconds
@@ -278,17 +279,32 @@ const NeuralPlayer = {
     return true;
   },
   // a passage ready to hand to the iPhone's player: WAV in memory (an MP3 is decoded; a WAV is copied)
-  async playable(b) {
+  // tail: seconds of silence added at the end. The next passage is started while that silence is still playing, so for the iPhone
+  // the audio never stops between passages (when it stopped, a locked iPhone sometimes froze the app right there: the "travadas")
+  async playable(b, tail = 0) {
     if (!b || b.size < 1000) throw new Error('vazio');
     const buf = await b.arrayBuffer(), u = new Uint8Array(buf, 0, 4);
-    if (String.fromCharCode(u[0], u[1], u[2], u[3]) === 'RIFF') return new Blob([buf], { type: 'audio/wav' });
+    if (String.fromCharCode(u[0], u[1], u[2], u[3]) === 'RIFF') {
+      const dv = new DataView(buf), rate = dv.getUint32(24, true) || 24000, extra = Math.round(tail * rate) * 2, out = new Uint8Array(buf.byteLength + extra);
+      out.set(new Uint8Array(buf)); const o = new DataView(out.buffer); o.setUint32(4, out.length - 8, true); o.setUint32(40, out.length - 44, true);
+      return new Blob([out], { type: 'audio/wav' });
+    }
     const C = window.OfflineAudioContext || window.webkitOfflineAudioContext; if (!C) return new Blob([buf], { type: 'audio/mpeg' });
     const ctx = new C(1, 24000, 24000);
     const ab = await new Promise((ok, no) => { const p = ctx.decodeAudioData(buf.slice(0), ok, no); if (p && p.then) p.then(ok, no); });
     if (!ab || ab.duration < 0.3) throw new Error('áudio curto demais');
     const ch = ab.getChannelData(0); let loud = 0; for (let i = 0; i < ch.length; i += 997) if (Math.abs(ch[i]) > 0.01) loud++;
     if (loud < 3) throw new Error('áudio mudo');
-    return wavBlob(ch, ab.sampleRate);
+    const f = new Float32Array(ch.length + Math.round(tail * ab.sampleRate)); f.set(ch);
+    return wavBlob(f, ab.sampleRate);
+  },
+  // the voice has finished the passage and only its silent tail is playing: the next one starts now (already prepared, as a rule);
+  // if it is not ready yet, the silence keeps looping until it is
+  tailTick() {
+    const a = this.audio, d = a.duration; if (!(d > 0) || !this.tailSec || this.ab || this.long) return;
+    const end = d - this.tailSec; if (a.currentTime < end + 0.1) return;
+    if (!this.handoff) { this.handoff = 1; if (TTS.playing && TTS.engineAudio() && !this.loadingNow) this.next(); return; }
+    if (d - a.currentTime < 2) { try { a.currentTime = end + 0.3; } catch (e) { } }
   },
   // the audio really is audio: read in full (a broken stored copy fails here) and starts like WAV, MP3 or ID3
   async sound(b) {
@@ -326,7 +342,7 @@ const NeuralPlayer = {
     if (voice && voice.startsWith('a:')) return this.abPlay(fromSeg, voice);
     this.ab = null;
     this.init();
-    const tok = ++this.token; this.voice = voice; this.lang = lang;
+    const tok = ++this.token; this.voice = voice; this.lang = lang; this.handoff = 0;
     if (Voices.engine() === 'gemini') { await this.layout(fromSeg, voice); if (tok !== this.token) return; }
     VLog.add('play ch=' + Book.ch + ' de=' + fromSeg + ' frases=' + TTS.segs.length + ' trechos=' + this.chunks.length);
     this.k = Math.max(0, this.chunks.findIndex(c => c.last >= fromSeg));
@@ -389,20 +405,21 @@ const NeuralPlayer = {
     // played as plain WAV, made fresh in memory: the iPhone now and then stalls on an MP3 (the compact copy kept on the phone and in
     // the family library) and only gives up minutes later. Turning it back into WAV takes a fraction of a second and also proves
     // the copy is whole: one that cannot be opened is thrown away and fetched again right away
-    try { b = await this.playable(b); }
+    const tail = this.k >= this.chunks.length - 1 ? 5 : 3;
+    try { b = await this.playable(b, tail); }
     catch (e) {
       VLog.add('cópia do trecho ' + this.k + ' não abre (' + (e && e.message) + '): buscando de novo');
       DB.del('kv', this.key(c, this.voice)).catch(() => { }); this.ahead.delete(this.k);
-      try { b = await this.playable(await this.get(this.k, this.voice, this.lang, true)); } catch (e2) { VLog.add('ERRO trecho ' + this.k + ' ' + (e2 && e2.message)); if (tok === this.token) TTS.fail(e2); return; }
+      try { b = await this.playable(await this.get(this.k, this.voice, this.lang, true), tail); } catch (e2) { VLog.add('ERRO trecho ' + this.k + ' ' + (e2 && e2.message)); if (tok === this.token) TTS.fail(e2); return; }
     }
     if (tok !== this.token || !TTS.playing) return;
     const u = URL.createObjectURL(b); this.urls.push(u); if (this.urls.length > 3) URL.revokeObjectURL(this.urls.shift());
     this.cur = { tok, c, k: this.k };
-    const a = this.audio; this.silent = false; a.ontimeupdate = null; a.src = u; a.playbackRate = S.ttsRate || 1;
+    const a = this.audio; this.silent = false; a.ontimeupdate = null; a.src = u; a.playbackRate = S.ttsRate || 1; this.handoff = 0; this.tailSec = tail;
     let at = this.resumeAt; this.resumeAt = 0; const frac = this.resumeFrac; this.resumeFrac = 0;
     try {
       const fromEnd = this.resumeFromEnd; this.resumeFromEnd = 0;
-      if (frac > 0 || fromEnd > 0) { await new Promise(r => { if (a.readyState >= 1) r(); else { a.addEventListener('loadedmetadata', r, { once: true }); setTimeout(r, 3000); } }); if (a.duration > 0) at = fromEnd > 0 ? Math.max(0, a.duration - fromEnd) : Math.max(0, frac * a.duration - 15); }
+      if (frac > 0 || fromEnd > 0) { await new Promise(r => { if (a.readyState >= 1) r(); else { a.addEventListener('loadedmetadata', r, { once: true }); setTimeout(r, 3000); } }); if (a.duration > 0) { const sd = a.duration - tail; at = fromEnd > 0 ? Math.max(0, sd - fromEnd) : Math.max(0, frac * sd - 15); } }
       if (at > 0) { await new Promise(r => { if (a.readyState >= 1) r(); else { a.addEventListener('loadedmetadata', r, { once: true }); setTimeout(r, 3000); } }); try { a.currentTime = at; } catch (e) { } }
     } catch (e) { }
     // stuck at the start ("stalled"): load the same passage again, up to twice, instead of sitting in silence.
@@ -430,7 +447,7 @@ const NeuralPlayer = {
       NeuralPlayer.unlocked = true; this.playedCh = true;
     }
     if (tok !== this.token) return;
-    this.posAt = 0; a.ontimeupdate = () => this.liveTick(c);
+    this.posAt = 0; a.ontimeupdate = () => { this.liveTick(c); this.tailTick(); };
     this.meta();
     // generate the next passages while this one plays (one at a time: the phone does the work)
     if (Voices.engine() === 'gemini') { this.fillAll(tok); return; }
@@ -533,7 +550,7 @@ const NeuralPlayer = {
   saveLive(c) {
     const a = this.audio; if (!a || !c || this.ab || this.long || !this.voice || !(a.currentTime > 0)) return;
     const seg = TTS.segs[TTS.i] || TTS.segs[c.first];
-    try { localStorage.setItem(this.livePosKey(), JSON.stringify({ k: this.key(c, this.voice), t: Math.round(a.currentTime * 10) / 10, s: seg ? seg.s : null, at: Date.now() })); } catch (e) { }
+    try { localStorage.setItem(this.livePosKey(), JSON.stringify({ k: this.key(c, this.voice), t: this.handoff ? 0.01 : Math.round(a.currentTime * 10) / 10, s: seg ? seg.s : null, at: Date.now() })); } catch (e) { }
     // the book's reading place follows the voice too, even with the screen locked (opening the book later lands on this sentence)
     if (seg && Book.rec && Book.rootText) {
       try {
@@ -550,15 +567,15 @@ const NeuralPlayer = {
   liveTick(c) {
     const a = this.audio; if (this.ab || this.long || this.chunks[this.k] !== c) return;
     if (Date.now() - (this.posAt || 0) > 2000) { this.posAt = Date.now(); this.saveLive(c); }
-    const dur = a.duration; if (!(dur > 0)) return;
+    const dur = a.duration - (this.tailSec || 0); if (!(dur > 0)) return;
     let tot = 0; for (let i = c.first; i <= c.last; i++) tot += (TTS.segs[i] || { t: '' }).t.length + 1;
     let want = a.currentTime / dur * tot, si = c.first;
     for (let i = c.first; i <= c.last; i++) { want -= (TTS.segs[i] || { t: '' }).t.length + 1; if (want < 0) { si = i; break; } si = i; }
     if (si !== TTS.i) { TTS.i = si; if (document.visibilityState === 'visible') TTS.follow(); }
   },
   pause() { this.token++; if (this.audio) this.audio.pause(); if (!this.ab) this.saveLive(this.chunks[this.k]); if (this.ab && this.abPhase === 'main' && this.audio.currentTime > 1) AudioBook.savePos(Book.rec, this.voice, this.ab.ch, this.audio.currentTime, Book.curOff || 0); },
-  resume() { if (this.long && this.audio.src !== this.long.url) return false; if (this.audio && this.audio.src && this.audio.currentTime > 0 && !this.audio.ended) { this.audio.play().catch(() => { }); this.meta(); return true; } return false; },
-  stop() { this.token++; this.ab = null; this.abPhase = 'main'; if (this.audio) { this.audio.pause(); this.audio.ontimeupdate = null; this.audio.removeAttribute('src'); } this.ahead.clear(); if (this.long) { URL.revokeObjectURL(this.long.url); this.long = null; } },
+  resume() { if (this.handoff) return false; if (this.long && this.audio.src !== this.long.url) return false; if (this.audio && this.audio.src && this.audio.currentTime > 0 && !this.audio.ended) { this.audio.play().catch(() => { }); this.meta(); return true; } return false; },
+  stop() { this.token++; this.handoff = 0; this.tailSec = 0; this.ab = null; this.abPhase = 'main'; if (this.audio) { this.audio.pause(); this.audio.ontimeupdate = null; this.audio.removeAttribute('src'); } this.ahead.clear(); if (this.long) { URL.revokeObjectURL(this.long.url); this.long = null; } },
   rate(r) { if (this.audio) this.audio.playbackRate = r; },
   meta() {
     if (!('mediaSession' in navigator) || !window.MediaMetadata) return;
