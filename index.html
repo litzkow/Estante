@@ -1313,7 +1313,7 @@ const DB = {
   async _do(store, mode, fn, again = true) {
     // still not answering even after reconnecting: for 30 s reads give up at once (the voice goes to the family library or Google
     // instead of waiting on the phone's storage read after read)
-    if (mode === 'readonly' && this.deadUntil > Date.now()) throw new Error('armazenamento sem resposta');
+    if (store === 'kv' && mode === 'readonly' && this.deadUntil > Date.now()) throw new Error('armazenamento sem resposta');
     try {
       const db = await this._conn();
       return await new Promise((res, rej) => {
@@ -1324,7 +1324,9 @@ const DB = {
         tx.oncomplete = () => res(out); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error || new Error('abort'));
         // iPhone: after a long time in the background the database can stop answering without any error; then the connection
         // is thrown away and opened again instead of waiting forever (that was the "play does nothing")
-        setTimeout(() => rej(new Error('connection: sem resposta')), mode === 'readonly' ? 4000 : 25000);
+        // (only for the small saved items, like the voice passages: books and comics can take long to read, and reading them
+        // a second time on top of the first made the iPhone run out of memory and close the app)
+        if (store === 'kv' && mode === 'readonly') setTimeout(() => { try { tx.abort(); } catch (e) { } rej(new Error('connection: sem resposta')); }, 5000);
       });
     } catch (e) {
       // connection dropped (iPhone after background, "connection lost", "closing"): reopen once and repeat
