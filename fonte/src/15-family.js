@@ -170,7 +170,8 @@ const Family = {
   },
   // ---------- the phone keeps only what you are reading; everything stays in the cloud (the family library) ----------
   // A book or comic comes down when you open it. What you have not opened in a while (and is safe in the cloud) leaves the phone
-  // on its own, with its drawn comic pages; its name, cover, place and notes stay. Up to about 1.5 GB is kept.
+  // on its own (30 days), with its drawn comic pages; its name, cover, place and notes stay (and it stays in "Continuar lendo").
+  // Up to about 1.5 GB is kept. Reading a series, the next volume comes down by itself past the middle of this one.
   BUDGET: 1.5e9,
   cloudFile(rec, remote) { const n = this.safe(rec.fname || ''); return (remote || []).find(f => f.name === n) || null; },
   async fetchFile(rec, onPct) {
@@ -181,13 +182,28 @@ const Family = {
     if (!r.ok) throw new Error('download ' + r.status);
     const total = f.size || +r.headers.get('content-length') || 0;
     let blob;
-    if (r.body && r.body.getReader && total) {
+    if (!onPct) blob = await r.blob(); // (in the background: no progress, and the file never passes through the app's own memory)
+    else if (r.body && r.body.getReader && total) {
       const rd = r.body.getReader(), parts = []; let got = 0, shown = -1;
       for (;;) { const { done, value } = await rd.read(); if (done) break; parts.push(value); got += value.length; const p = Math.min(99, Math.floor(got / total * 100)); if (p !== shown) { shown = p; onPct && onPct(p); } }
       blob = new Blob(parts);
     } else blob = await r.blob();
     if (!blob.size) throw new Error('empty');
     return blob;
+  },
+  // reading a series: past the middle of a volume, the next one comes down quietly, so it opens at once
+  async prefetchNext(rec) {
+    if (!this.on || !rec || !rec.series || this.prefetching || typeof Lib === 'undefined' || !Lib.readList) return;
+    const done = this.pfDone = this.pfDone || new Set(); if (done.has(rec.id)) return; done.add(rec.id);
+    let list; try { list = Lib.readList(rec.series).inOrder; } catch (e) { return; }
+    const i = list.findIndex(b => b.id === rec.id), nx = i >= 0 ? list[i + 1] : null; if (!nx || !nx.fname) return;
+    const fid = nx.fileOf || nx.id;
+    if (await DB.get('files', fid).catch(() => null)) return;
+    this.prefetching = true;
+    try {
+      const blob = await this.fetchFile(nx);
+      if (blob) { await DB.put('files', fid, blob); const r = await DB.get('books', nx.id); if (r) { r.prefetched = Date.now(); await DB.put('books', r.id, r); } console.log('[estante] próximo volume já no celular:', nx.title); }
+    } catch (e) { console.warn('próximo volume', e); done.delete(rec.id); } finally { this.prefetching = false; }
   },
   async trim(remote) {
     if (!remote || !remote.length || !DB.ok || DB.readFail) return;
@@ -201,7 +217,7 @@ const Family = {
       const fid = b.fileOf || b.id; if (!keys.has(fid)) continue;
       const o = g.get(fid) || { fid, ids: [], size: 0, last: 0, reading: false, cloud: false }; g.set(fid, o);
       o.ids.push(b.id); o.size = Math.max(o.size, b.size || 0);
-      o.last = Math.max(o.last, b.opened || 0, now - (b.added || 0) < 14 * day ? b.added : 0);
+      o.last = Math.max(o.last, b.opened || 0, now - (b.added || 0) < 14 * day ? b.added : 0, now - (b.prefetched || 0) < 14 * day ? b.prefetched : 0);
       if ((b.pct || 0) > 0 && !b.finished) o.reading = true;
       if (b.fname && names.has(this.safe(b.fname))) o.cloud = true;
     }
@@ -211,7 +227,7 @@ const Family = {
     list.sort((a, b) => score(b) - score(a));
     let used = 0, freed = 0, n = 0;
     for (const o of list) {
-      const keep = o.last && now - o.last < 90 * day && used + o.size <= this.BUDGET;
+      const keep = o.last && now - o.last < 30 * day && used + o.size <= this.BUDGET;
       if (keep) { used += o.size; continue; }
       try {
         await DB.del('files', o.fid);

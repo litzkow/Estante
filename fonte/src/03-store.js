@@ -241,6 +241,8 @@ async function saveRec(rec, { sync = true } = {}) {
   try { const cur = await DB.get('books', rec.id); if (cur) for (const k of ['cover', 'cv', 'work', 'lang', 'series', 'snum']) if (cur[k] !== undefined) rec[k] = cur[k]; } catch (e) { }
   await DB.put('books', rec.id, rec);
   if (sync) Sync.push(rec);
+  // past the middle of a volume of a series: the next one starts coming down from the cloud
+  if ((rec.pct || 0) >= 0.5 && !rec.finished && rec.series && typeof Family !== 'undefined') Family.prefetchNext(rec).catch(() => { });
 }
 const saveRecSoon = debounce(rec => saveRec(rec), 1200);
 /* reading position: written instantly (synchronously) on every move, so it survives the app being closed
