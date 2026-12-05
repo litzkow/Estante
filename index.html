@@ -1184,6 +1184,7 @@ const STR = {
   title: ['Título', 'Title'], author: ['Autor', 'Author'], type: ['Tipo', 'Type'], format: ['Formato', 'Format'], pagesLbl: ['Páginas', 'Pages'], chaptersLbl: ['Capítulos', 'Chapters'], size: ['Tamanho', 'Size'], file: ['Arquivo', 'File'],
   progressLbl: ['Progresso', 'Progress'], addedOn: ['Adicionado em', 'Added on'], lastRead: ['Última leitura', 'Last read'],
   sortBy: ['Ordenar por', 'Sort by'], sRecent: ['Lidos recentemente', 'Recently read'], sAdded: ['Adicionados recentemente', 'Recently added'], sTitle: ['Título', 'Title'], sAuthor: ['Autor', 'Author'], sProgress: ['Progresso', 'Progress'],
+  famDl: ['Baixando da nuvem… {p}%', 'Downloading from the cloud… {p}%'], famNeedNet: ['Este livro está guardado na nuvem', 'This book is kept in the cloud'], famNeedNetText: ['Conecte-se à internet para abrir. Depois de aberto, ele fica no celular enquanto você estiver lendo.', 'Connect to the internet to open it. Once opened, it stays on the phone while you are reading it.'], famFreed: ['Liberei {n} no celular (tudo continua na nuvem)', 'Freed {n} on this phone (everything is still in the cloud)'],
   fileMissing: ['Arquivo não encontrado', 'File not found'], fileMissingText: ['O arquivo não está mais guardado neste aparelho. Adicione de novo e o progresso continua.', 'The file is no longer stored on this device. Add it again and your progress continues.'],
   openFail: ['Não consegui abrir', 'Could not open'], opening: ['Abrindo…', 'Opening…'], adding: ['Adicionando…', 'Adding…'],
   someFailed: ['Alguns arquivos não entraram', 'Some files were not added'],
@@ -2446,7 +2447,18 @@ const Lib = {
     try { await this.open2(rec, id); } finally { OpenFx.end(fx); }
   },
   async open2(rec, id) {
-    const blob = await DB.get('files', rec.fileOf || id);
+    let blob = await DB.get('files', rec.fileOf || id);
+    // kept in the cloud (the family library): it comes down now, with the progress on screen, and stays while you read it
+    if (!blob && typeof Family !== 'undefined' && Family.on && rec.fname) {
+      let inCloud = false;
+      try {
+        busy(t('famDl', { p: 0 }));
+        blob = await Family.fetchFile(rec, p => busy(t('famDl', { p })));
+        inCloud = !!blob || !!Family.cloudFile(rec, Family.remote);
+      } catch (e) { console.warn('download', e); inCloud = true; } finally { busy(null); }
+      if (blob) await DB.put('files', rec.fileOf || id, blob);
+      else if (inCloud) { Sheets.open({ title: t('famNeedNet'), center: true, body: b => b.append(el('p', { style: { lineHeight: 1.5 }, text: t('famNeedNetText') }), el('button', { class: 'btn primary block', text: 'OK', onclick: () => Sheets.close() })) }); return; }
+    }
     if (!blob) { Sheets.confirm(t('fileMissing'), t('fileMissingText'), t('addFile')).then(ok => ok && $('#l-file').click()); return; }
     // resume from another device?
     const cloud = await Sync.pull(rec.fp);
@@ -5717,6 +5729,7 @@ const TTS = {
     const c = this.clock(), N = NeuralPlayer;
     if (c && c.music) { if (d > 0) N.next(); return; }
     if (c) { N.audio.currentTime = clamp(c.cur + 30 * d, 0, Math.max(0, c.dur - 0.5)); this.tick(); return; }
+    if (this.engineAudio() && Voices.engine() === 'gemini') return N.seekSec(30 * d);
     this.skip(d);
   },
   async goChapter(ch, play = true) {
@@ -6431,8 +6444,9 @@ const NeuralPlayer = {
       const ms = navigator.mediaSession;
       try {
         ms.setActionHandler('play', () => TTS.play()); ms.setActionHandler('pause', () => TTS.pause());
-        ms.setActionHandler('seekbackward', () => TTS.skip(-1)); ms.setActionHandler('seekforward', () => TTS.skip(1));
-        ms.setActionHandler('previoustrack', () => TTS.skip(-1)); ms.setActionHandler('nexttrack', () => TTS.skip(1));
+        // (lock screen, headphones and car buttons: 30 seconds back or ahead, like the buttons in the app)
+        ms.setActionHandler('seekbackward', () => TTS.skip30(-1)); ms.setActionHandler('seekforward', () => TTS.skip30(1));
+        ms.setActionHandler('previoustrack', () => TTS.skip30(-1)); ms.setActionHandler('nexttrack', () => TTS.skip30(1));
       } catch (e) { }
     }
   },
@@ -6698,7 +6712,7 @@ const NeuralPlayer = {
     if (tok !== this.token || !TTS.playing) return;
     const u = URL.createObjectURL(b); this.urls.push(u); if (this.urls.length > 2) URL.revokeObjectURL(this.urls.shift());
     this.cur = { tok, c, k: this.k };
-    const a = this.audio; this.silent = false; a.ontimeupdate = null; a.src = u; a.playbackRate = S.ttsRate || 1; this.handoff = 0; this.tailSec = tail;
+    const a = this.audio; this.silent = false; a.ontimeupdate = null; a.src = u; a.playbackRate = S.ttsRate || 1; this.handoff = 0; this.tailSec = tail; this.seeking = 0;
     let at = this.resumeAt; this.resumeAt = 0; const frac = this.resumeFrac; this.resumeFrac = 0;
     try {
       const fromEnd = this.resumeFromEnd; this.resumeFromEnd = 0;
@@ -6822,6 +6836,22 @@ const NeuralPlayer = {
     if (this.long && this.audio.src === this.long.url) { this.long = null; this.audio.ontimeupdate = null; this.k = this.chunks.length; return TTS.nextChapter(); }
     if (TTS.sleepAt && Date.now() > TTS.sleepAt) { TTS.sleepAt = 0; TTS.pause(); toast(t('ttsSlept')); return; }
     this.k++; this.start(++this.token);
+  },
+  // ±30 s inside the audio already playing: instant, and pressing again adds up exactly. Only past the start or end of a passage
+  // does it move to the one before or after (landing at the right second), with this one paused meanwhile so it never keeps
+  // talking and jumps minutes later. (It used to skip a whole passage, up to 3½ minutes, and wait for it to load.)
+  seekSec(sec) {
+    const a = this.audio; if (!a || this.ab || !this.chunks.length) return this.seek(sec > 0 ? 1 : -1);
+    if (this.loadingNow || this.handoff || (this.seeking && Date.now() - this.seeking < 15000)) return; // (still moving to another passage: one press at a time)
+    const end = Math.max(0, (a.duration || 0) - (this.tailSec || 0)), t = (a.currentTime || 0) + sec;
+    if (t >= 0 && t < end - 0.5) { try { a.currentTime = t; } catch (e) { } this.liveTick(this.chunks[this.k]); this.saveLive(this.chunks[this.k]); return; }
+    if (t < 0 && this.k === 0) { try { a.currentTime = 0; } catch (e) { } return; }
+    if (t >= end - 0.5 && this.k >= this.chunks.length - 1) { try { a.currentTime = Math.max(0, end - 0.5); } catch (e) { } return; }
+    try { a.pause(); } catch (e) { } this.seeking = Date.now();
+    if (t < 0) { this.k--; this.resumeFromEnd = -t; this.resumeAt = 0.01; }
+    else { this.k++; this.resumeAt = Math.max(0.01, t - end); }
+    VLog.add('pulo de ' + sec + ' s: trecho ' + this.k);
+    if (TTS.playing) this.start(++this.token); else { const c = this.chunks[this.k]; if (c) { TTS.i = c.first; TTS.follow(c); } }
   },
   seek(d) {
     if (this.ab && this.abPhase !== 'main') { if (d > 0) this.next(); return; } // skip the music
@@ -7244,8 +7274,10 @@ const Family = {
   // (translations already paid, panel order, where the reader stopped) moves along to the page's new number
   async reflow(b, x, remote) {
     const f = remote.find(f => f.name === this.safe(x.file)); if (!f) throw new Error('file not listed');
-    const r = await this.api(this.repo() + '/contents/' + f.path.split('/').map(encodeURIComponent).join('/'), { raw: true });
-    const blob = await r.blob(); if (!blob.size) throw new Error('empty');
+    // (a comic that is only in the cloud right now is not downloaded: the fixed file comes down when it is opened)
+    const here = !!(await DB.get('files', b.id).catch(() => null));
+    let blob = null;
+    if (here) { const r = await this.api(this.repo() + '/contents/' + f.path.split('/').map(encodeURIComponent).join('/'), { raw: true }); blob = await r.blob(); if (!blob.size) throw new Error('empty'); }
     const oldIns = (b.ins || []).slice().sort((a, b) => a - b), newIns = x.ins.slice().sort((a, b) => a - b);
     const toOrig = o => oldIns.includes(o) ? -1 : o - oldIns.filter(p => p < o).length;
     const toNew = q => { let n = q; for (const p of newIns) if (p <= n) n++; return n; };
@@ -7258,10 +7290,64 @@ const Family = {
       for (const [, rest, v] of moved) { const n = map(+rest[0]); if (n >= 0 && v != null) await DB.put('kv', pre + [n, ...rest.slice(1)].join(':'), v); }
     }
     for (const p of ['cpg:', 'th:', 'pn:']) await DB.delPrefix('kv', p + b.id + ':');
-    await DB.put('files', b.id, blob);
+    if (blob) await DB.put('files', b.id, blob);
     if (b.pos && b.pos.page != null) { const n = map(b.pos.page); if (n >= 0) b.pos.page = n; b.pos.step = 0; }
     b.pages = (b.pages || 0) - oldIns.length + newIns.length; b.ins = newIns; b.fv = x.v;
     await DB.put('books', b.id, b);
+  },
+  // ---------- the phone keeps only what you are reading; everything stays in the cloud (the family library) ----------
+  // A book or comic comes down when you open it. What you have not opened in a while (and is safe in the cloud) leaves the phone
+  // on its own, with its drawn comic pages; its name, cover, place and notes stay. Up to about 1.5 GB is kept.
+  BUDGET: 1.5e9,
+  cloudFile(rec, remote) { const n = this.safe(rec.fname || ''); return (remote || []).find(f => f.name === n) || null; },
+  async fetchFile(rec, onPct) {
+    const remote = this.remote && Date.now() - this.remoteAt < 600000 ? this.remote : await this.list();
+    this.remote = remote; this.remoteAt = Date.now();
+    const f = this.cloudFile(rec, remote); if (!f) return null;
+    const r = await this.api(this.repo() + '/contents/' + f.path.split('/').map(encodeURIComponent).join('/'), { raw: true });
+    if (!r.ok) throw new Error('download ' + r.status);
+    const total = f.size || +r.headers.get('content-length') || 0;
+    let blob;
+    if (r.body && r.body.getReader && total) {
+      const rd = r.body.getReader(), parts = []; let got = 0, shown = -1;
+      for (;;) { const { done, value } = await rd.read(); if (done) break; parts.push(value); got += value.length; const p = Math.min(99, Math.floor(got / total * 100)); if (p !== shown) { shown = p; onPct && onPct(p); } }
+      blob = new Blob(parts);
+    } else blob = await r.blob();
+    if (!blob.size) throw new Error('empty');
+    return blob;
+  },
+  async trim(remote) {
+    if (!remote || !remote.length || !DB.ok || DB.readFail) return;
+    const names = new Set(remote.map(f => f.name));
+    let keys; try { keys = new Set(await DB._do('files', 'readonly', s => s.getAllKeys())); } catch (e) { return; }
+    const all = await DB.all('books'); if (DB.readFail) return;
+    const now = Date.now(), day = 864e5;
+    const open = new Set([typeof Book !== 'undefined' && Book.rec, typeof Comic !== 'undefined' && Comic.rec, typeof PdfBook !== 'undefined' && PdfBook.rec].filter(Boolean).map(r => r.fileOf || r.id));
+    const g = new Map();
+    for (const b of all) {
+      const fid = b.fileOf || b.id; if (!keys.has(fid)) continue;
+      const o = g.get(fid) || { fid, ids: [], size: 0, last: 0, reading: false, cloud: false }; g.set(fid, o);
+      o.ids.push(b.id); o.size = Math.max(o.size, b.size || 0);
+      o.last = Math.max(o.last, b.opened || 0, now - (b.added || 0) < 14 * day ? b.added : 0);
+      if ((b.pct || 0) > 0 && !b.finished) o.reading = true;
+      if (b.fname && names.has(this.safe(b.fname))) o.cloud = true;
+    }
+    // only what is safe in the cloud may leave; what is open right now always stays
+    const list = [...g.values()].filter(o => o.cloud && !open.has(o.fid));
+    const score = o => (o.reading ? 1e14 : 0) + o.last;
+    list.sort((a, b) => score(b) - score(a));
+    let used = 0, freed = 0, n = 0;
+    for (const o of list) {
+      const keep = o.last && now - o.last < 90 * day && used + o.size <= this.BUDGET;
+      if (keep) { used += o.size; continue; }
+      try {
+        await DB.del('files', o.fid);
+        for (const id of o.ids) { await DB.delPrefix('kv', 'cpg:' + id + ':'); await DB.delPrefix('kv', 'th:' + id + ':'); }
+        freed += o.size; n++;
+      } catch (e) { console.warn('trim', e); }
+    }
+    if (n) { console.log('[estante] tirei do celular', n, 'arquivos', Math.round(freed / 1e6), 'MB'); if (freed > 2e8) toast(t('famFreed', { n: freed >= 1e9 ? (freed / 1e9).toFixed(1).replace('.', ',') + ' GB' : Math.round(freed / 1e6) + ' MB' }), 4500); }
+    return { n, freed };
   },
   // new files from the family library → this phone
   async sync(quiet) {
@@ -7303,6 +7389,8 @@ const Family = {
       } finally { this.incoming.clear(); this.progress(0, 0); }
       if (todo.length || gone.size || this.changed) { this.changed = false; await Lib.render(); }
       if (todo.length) toast(todo.length === 1 ? t('famNewOne') : t('famNewMany', { n: todo.length }), 3500);
+      this.remote = remote; this.remoteAt = Date.now();
+      try { await this.trim(remote); } catch (e) { console.warn('trim', e); }
       await this.takeKey();
       GemTTS.report(true); GemTTS.checkFamily();
     } catch (e) { if (!quiet) toast(e.message || String(e)); console.warn('family', e); }
@@ -8059,7 +8147,8 @@ const GemTTS = {
   // only past ~3 GB (about 17 hours of audio, or half of the space the phone gives the app) the oldest goes
   async remember(key, size) {
     if (!this.persistAsked) { this.persistAsked = true; try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) { } }
-    if (!this.capAt) { this.capAt = 3e9; try { const q = navigator.storage && navigator.storage.estimate ? (await navigator.storage.estimate()).quota : 0; if (q) this.capAt = Math.min(3e9, q * 0.5); } catch (e) { } }
+    // (about 6 hours of voice; everything heard is also in the family library, so older passages come back from there when needed)
+    if (!this.capAt) { this.capAt = 6e8; try { const q = navigator.storage && navigator.storage.estimate ? (await navigator.storage.estimate()).quota : 0; if (q) this.capAt = Math.min(6e8, q * 0.2); } catch (e) { } }
     let idx = []; try { idx = JSON.parse(localStorage.getItem('gemCache') || '[]'); } catch (e) { }
     idx = idx.filter(x => x[0] !== key); idx.push([key, size]);
     let tot = idx.reduce((a, x) => a + x[1], 0);

@@ -386,7 +386,18 @@ const Lib = {
     try { await this.open2(rec, id); } finally { OpenFx.end(fx); }
   },
   async open2(rec, id) {
-    const blob = await DB.get('files', rec.fileOf || id);
+    let blob = await DB.get('files', rec.fileOf || id);
+    // kept in the cloud (the family library): it comes down now, with the progress on screen, and stays while you read it
+    if (!blob && typeof Family !== 'undefined' && Family.on && rec.fname) {
+      let inCloud = false;
+      try {
+        busy(t('famDl', { p: 0 }));
+        blob = await Family.fetchFile(rec, p => busy(t('famDl', { p })));
+        inCloud = !!blob || !!Family.cloudFile(rec, Family.remote);
+      } catch (e) { console.warn('download', e); inCloud = true; } finally { busy(null); }
+      if (blob) await DB.put('files', rec.fileOf || id, blob);
+      else if (inCloud) { Sheets.open({ title: t('famNeedNet'), center: true, body: b => b.append(el('p', { style: { lineHeight: 1.5 }, text: t('famNeedNetText') }), el('button', { class: 'btn primary block', text: 'OK', onclick: () => Sheets.close() })) }); return; }
+    }
     if (!blob) { Sheets.confirm(t('fileMissing'), t('fileMissingText'), t('addFile')).then(ok => ok && $('#l-file').click()); return; }
     // resume from another device?
     const cloud = await Sync.pull(rec.fp);

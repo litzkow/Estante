@@ -366,7 +366,8 @@ const GemTTS = {
   // only past ~3 GB (about 17 hours of audio, or half of the space the phone gives the app) the oldest goes
   async remember(key, size) {
     if (!this.persistAsked) { this.persistAsked = true; try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) { } }
-    if (!this.capAt) { this.capAt = 3e9; try { const q = navigator.storage && navigator.storage.estimate ? (await navigator.storage.estimate()).quota : 0; if (q) this.capAt = Math.min(3e9, q * 0.5); } catch (e) { } }
+    // (about 6 hours of voice; everything heard is also in the family library, so older passages come back from there when needed)
+    if (!this.capAt) { this.capAt = 6e8; try { const q = navigator.storage && navigator.storage.estimate ? (await navigator.storage.estimate()).quota : 0; if (q) this.capAt = Math.min(6e8, q * 0.2); } catch (e) { } }
     let idx = []; try { idx = JSON.parse(localStorage.getItem('gemCache') || '[]'); } catch (e) { }
     idx = idx.filter(x => x[0] !== key); idx.push([key, size]);
     let tot = idx.reduce((a, x) => a + x[1], 0);

@@ -314,6 +314,7 @@ const TTS = {
     const c = this.clock(), N = NeuralPlayer;
     if (c && c.music) { if (d > 0) N.next(); return; }
     if (c) { N.audio.currentTime = clamp(c.cur + 30 * d, 0, Math.max(0, c.dur - 0.5)); this.tick(); return; }
+    if (this.engineAudio() && Voices.engine() === 'gemini') return N.seekSec(30 * d);
     this.skip(d);
   },
   async goChapter(ch, play = true) {

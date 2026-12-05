@@ -147,8 +147,10 @@ const Family = {
   // (translations already paid, panel order, where the reader stopped) moves along to the page's new number
   async reflow(b, x, remote) {
     const f = remote.find(f => f.name === this.safe(x.file)); if (!f) throw new Error('file not listed');
-    const r = await this.api(this.repo() + '/contents/' + f.path.split('/').map(encodeURIComponent).join('/'), { raw: true });
-    const blob = await r.blob(); if (!blob.size) throw new Error('empty');
+    // (a comic that is only in the cloud right now is not downloaded: the fixed file comes down when it is opened)
+    const here = !!(await DB.get('files', b.id).catch(() => null));
+    let blob = null;
+    if (here) { const r = await this.api(this.repo() + '/contents/' + f.path.split('/').map(encodeURIComponent).join('/'), { raw: true }); blob = await r.blob(); if (!blob.size) throw new Error('empty'); }
     const oldIns = (b.ins || []).slice().sort((a, b) => a - b), newIns = x.ins.slice().sort((a, b) => a - b);
     const toOrig = o => oldIns.includes(o) ? -1 : o - oldIns.filter(p => p < o).length;
     const toNew = q => { let n = q; for (const p of newIns) if (p <= n) n++; return n; };
@@ -161,10 +163,64 @@ const Family = {
       for (const [, rest, v] of moved) { const n = map(+rest[0]); if (n >= 0 && v != null) await DB.put('kv', pre + [n, ...rest.slice(1)].join(':'), v); }
     }
     for (const p of ['cpg:', 'th:', 'pn:']) await DB.delPrefix('kv', p + b.id + ':');
-    await DB.put('files', b.id, blob);
+    if (blob) await DB.put('files', b.id, blob);
     if (b.pos && b.pos.page != null) { const n = map(b.pos.page); if (n >= 0) b.pos.page = n; b.pos.step = 0; }
     b.pages = (b.pages || 0) - oldIns.length + newIns.length; b.ins = newIns; b.fv = x.v;
     await DB.put('books', b.id, b);
+  },
+  // ---------- the phone keeps only what you are reading; everything stays in the cloud (the family library) ----------
+  // A book or comic comes down when you open it. What you have not opened in a while (and is safe in the cloud) leaves the phone
+  // on its own, with its drawn comic pages; its name, cover, place and notes stay. Up to about 1.5 GB is kept.
+  BUDGET: 1.5e9,
+  cloudFile(rec, remote) { const n = this.safe(rec.fname || ''); return (remote || []).find(f => f.name === n) || null; },
+  async fetchFile(rec, onPct) {
+    const remote = this.remote && Date.now() - this.remoteAt < 600000 ? this.remote : await this.list();
+    this.remote = remote; this.remoteAt = Date.now();
+    const f = this.cloudFile(rec, remote); if (!f) return null;
+    const r = await this.api(this.repo() + '/contents/' + f.path.split('/').map(encodeURIComponent).join('/'), { raw: true });
+    if (!r.ok) throw new Error('download ' + r.status);
+    const total = f.size || +r.headers.get('content-length') || 0;
+    let blob;
+    if (r.body && r.body.getReader && total) {
+      const rd = r.body.getReader(), parts = []; let got = 0, shown = -1;
+      for (;;) { const { done, value } = await rd.read(); if (done) break; parts.push(value); got += value.length; const p = Math.min(99, Math.floor(got / total * 100)); if (p !== shown) { shown = p; onPct && onPct(p); } }
+      blob = new Blob(parts);
+    } else blob = await r.blob();
+    if (!blob.size) throw new Error('empty');
+    return blob;
+  },
+  async trim(remote) {
+    if (!remote || !remote.length || !DB.ok || DB.readFail) return;
+    const names = new Set(remote.map(f => f.name));
+    let keys; try { keys = new Set(await DB._do('files', 'readonly', s => s.getAllKeys())); } catch (e) { return; }
+    const all = await DB.all('books'); if (DB.readFail) return;
+    const now = Date.now(), day = 864e5;
+    const open = new Set([typeof Book !== 'undefined' && Book.rec, typeof Comic !== 'undefined' && Comic.rec, typeof PdfBook !== 'undefined' && PdfBook.rec].filter(Boolean).map(r => r.fileOf || r.id));
+    const g = new Map();
+    for (const b of all) {
+      const fid = b.fileOf || b.id; if (!keys.has(fid)) continue;
+      const o = g.get(fid) || { fid, ids: [], size: 0, last: 0, reading: false, cloud: false }; g.set(fid, o);
+      o.ids.push(b.id); o.size = Math.max(o.size, b.size || 0);
+      o.last = Math.max(o.last, b.opened || 0, now - (b.added || 0) < 14 * day ? b.added : 0);
+      if ((b.pct || 0) > 0 && !b.finished) o.reading = true;
+      if (b.fname && names.has(this.safe(b.fname))) o.cloud = true;
+    }
+    // only what is safe in the cloud may leave; what is open right now always stays
+    const list = [...g.values()].filter(o => o.cloud && !open.has(o.fid));
+    const score = o => (o.reading ? 1e14 : 0) + o.last;
+    list.sort((a, b) => score(b) - score(a));
+    let used = 0, freed = 0, n = 0;
+    for (const o of list) {
+      const keep = o.last && now - o.last < 90 * day && used + o.size <= this.BUDGET;
+      if (keep) { used += o.size; continue; }
+      try {
+        await DB.del('files', o.fid);
+        for (const id of o.ids) { await DB.delPrefix('kv', 'cpg:' + id + ':'); await DB.delPrefix('kv', 'th:' + id + ':'); }
+        freed += o.size; n++;
+      } catch (e) { console.warn('trim', e); }
+    }
+    if (n) { console.log('[estante] tirei do celular', n, 'arquivos', Math.round(freed / 1e6), 'MB'); if (freed > 2e8) toast(t('famFreed', { n: freed >= 1e9 ? (freed / 1e9).toFixed(1).replace('.', ',') + ' GB' : Math.round(freed / 1e6) + ' MB' }), 4500); }
+    return { n, freed };
   },
   // new files from the family library → this phone
   async sync(quiet) {
@@ -206,6 +262,8 @@ const Family = {
       } finally { this.incoming.clear(); this.progress(0, 0); }
       if (todo.length || gone.size || this.changed) { this.changed = false; await Lib.render(); }
       if (todo.length) toast(todo.length === 1 ? t('famNewOne') : t('famNewMany', { n: todo.length }), 3500);
+      this.remote = remote; this.remoteAt = Date.now();
+      try { await this.trim(remote); } catch (e) { console.warn('trim', e); }
       await this.takeKey();
       GemTTS.report(true); GemTTS.checkFamily();
     } catch (e) { if (!quiet) toast(e.message || String(e)); console.warn('family', e); }

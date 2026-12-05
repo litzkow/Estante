@@ -166,8 +166,9 @@ const NeuralPlayer = {
       const ms = navigator.mediaSession;
       try {
         ms.setActionHandler('play', () => TTS.play()); ms.setActionHandler('pause', () => TTS.pause());
-        ms.setActionHandler('seekbackward', () => TTS.skip(-1)); ms.setActionHandler('seekforward', () => TTS.skip(1));
-        ms.setActionHandler('previoustrack', () => TTS.skip(-1)); ms.setActionHandler('nexttrack', () => TTS.skip(1));
+        // (lock screen, headphones and car buttons: 30 seconds back or ahead, like the buttons in the app)
+        ms.setActionHandler('seekbackward', () => TTS.skip30(-1)); ms.setActionHandler('seekforward', () => TTS.skip30(1));
+        ms.setActionHandler('previoustrack', () => TTS.skip30(-1)); ms.setActionHandler('nexttrack', () => TTS.skip30(1));
       } catch (e) { }
     }
   },
@@ -433,7 +434,7 @@ const NeuralPlayer = {
     if (tok !== this.token || !TTS.playing) return;
     const u = URL.createObjectURL(b); this.urls.push(u); if (this.urls.length > 2) URL.revokeObjectURL(this.urls.shift());
     this.cur = { tok, c, k: this.k };
-    const a = this.audio; this.silent = false; a.ontimeupdate = null; a.src = u; a.playbackRate = S.ttsRate || 1; this.handoff = 0; this.tailSec = tail;
+    const a = this.audio; this.silent = false; a.ontimeupdate = null; a.src = u; a.playbackRate = S.ttsRate || 1; this.handoff = 0; this.tailSec = tail; this.seeking = 0;
     let at = this.resumeAt; this.resumeAt = 0; const frac = this.resumeFrac; this.resumeFrac = 0;
     try {
       const fromEnd = this.resumeFromEnd; this.resumeFromEnd = 0;
@@ -557,6 +558,22 @@ const NeuralPlayer = {
     if (this.long && this.audio.src === this.long.url) { this.long = null; this.audio.ontimeupdate = null; this.k = this.chunks.length; return TTS.nextChapter(); }
     if (TTS.sleepAt && Date.now() > TTS.sleepAt) { TTS.sleepAt = 0; TTS.pause(); toast(t('ttsSlept')); return; }
     this.k++; this.start(++this.token);
+  },
+  // ±30 s inside the audio already playing: instant, and pressing again adds up exactly. Only past the start or end of a passage
+  // does it move to the one before or after (landing at the right second), with this one paused meanwhile so it never keeps
+  // talking and jumps minutes later. (It used to skip a whole passage, up to 3½ minutes, and wait for it to load.)
+  seekSec(sec) {
+    const a = this.audio; if (!a || this.ab || !this.chunks.length) return this.seek(sec > 0 ? 1 : -1);
+    if (this.loadingNow || this.handoff || (this.seeking && Date.now() - this.seeking < 15000)) return; // (still moving to another passage: one press at a time)
+    const end = Math.max(0, (a.duration || 0) - (this.tailSec || 0)), t = (a.currentTime || 0) + sec;
+    if (t >= 0 && t < end - 0.5) { try { a.currentTime = t; } catch (e) { } this.liveTick(this.chunks[this.k]); this.saveLive(this.chunks[this.k]); return; }
+    if (t < 0 && this.k === 0) { try { a.currentTime = 0; } catch (e) { } return; }
+    if (t >= end - 0.5 && this.k >= this.chunks.length - 1) { try { a.currentTime = Math.max(0, end - 0.5); } catch (e) { } return; }
+    try { a.pause(); } catch (e) { } this.seeking = Date.now();
+    if (t < 0) { this.k--; this.resumeFromEnd = -t; this.resumeAt = 0.01; }
+    else { this.k++; this.resumeAt = Math.max(0.01, t - end); }
+    VLog.add('pulo de ' + sec + ' s: trecho ' + this.k);
+    if (TTS.playing) this.start(++this.token); else { const c = this.chunks[this.k]; if (c) { TTS.i = c.first; TTS.follow(c); } }
   },
   seek(d) {
     if (this.ab && this.abPhase !== 'main') { if (d > 0) this.next(); return; } // skip the music
