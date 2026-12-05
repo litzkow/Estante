@@ -38,6 +38,9 @@ const DB = {
     return this._re;
   },
   async _do(store, mode, fn, again = true) {
+    // still not answering even after reconnecting: for 30 s reads give up at once (the voice goes to the family library or Google
+    // instead of waiting on the phone's storage read after read)
+    if (mode === 'readonly' && this.deadUntil > Date.now()) throw new Error('armazenamento sem resposta');
     try {
       const db = await this._conn();
       return await new Promise((res, rej) => {
@@ -46,11 +49,15 @@ const DB = {
         const s = tx.objectStore(store), r = fn(s);
         if (r) r.onsuccess = () => { out = r.result; };
         tx.oncomplete = () => res(out); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error || new Error('abort'));
+        // iPhone: after a long time in the background the database can stop answering without any error; then the connection
+        // is thrown away and opened again instead of waiting forever (that was the "play does nothing")
+        setTimeout(() => rej(new Error('connection: sem resposta')), mode === 'readonly' ? 4000 : 25000);
       });
     } catch (e) {
       // connection dropped (iPhone after background, "connection lost", "closing"): reopen once and repeat
       const lost = e && (e.name === 'InvalidStateError' || e.name === 'UnknownError' || /clos|lost|connection/i.test(e.message || ''));
       if (again && lost) { if (this.db) { try { this.db.close(); } catch (x) { } } this.db = null; return this._do(store, mode, fn, false); }
+      if (!again && /sem resposta/.test(e && e.message || '')) { this.deadUntil = Date.now() + 30000; if (this.db) { try { this.db.close(); } catch (x) { } } this.db = null; if (typeof VLog !== 'undefined') VLog.add('armazenamento do celular sem resposta: pulando por 30 s'); }
       throw e;
     }
   },

@@ -323,15 +323,20 @@ const NeuralPlayer = {
       lang = c.lang || lang || TTS.lang();
       if (lang !== this.lang || !voice) voice = await this.voiceFor(lang);
       const k = this.key(c, voice);
-      let b = await DB.get('kv', k).catch(() => null);
-      if (b && !(b = await this.sound(b))) { VLog.add('cópia do trecho ' + i + ' estragada no celular: buscando de novo'); DB.del('kv', k).catch(() => { }); }
+      // every step has a time limit: nothing here may hang the voice (the iPhone's storage sometimes stops answering)
+      const within = (pr, ms, v) => Promise.race([Promise.resolve(pr).catch(() => v), sleep(ms).then(() => v)]);
+      if (show) VLog.add('busca do trecho ' + i + ': no celular');
+      let b = await within(DB.get('kv', k), 8000, null);
+      if (b && !(b = await within(this.sound(b), 8000, null))) { VLog.add('cópia do trecho ' + i + ' estragada no celular: buscando de novo'); DB.del('kv', k).catch(() => { }); }
       if (b && Voices.engine() === 'gemini' && !(this.ok || (this.ok = new Set())).has(k)) {
         // older passages (made before the pitch matching) are matched once and saved; 'tom:' marks the ones already done
-        const fx = await GemTTS.fixBlob(b);
+        const fx = await within(GemTTS.fixBlob(b), 8000, null);
         if (fx === 'bad') { DB.del('kv', k).catch(() => { }); b = null; }
         else { if (fx) { b = fx; DB.put('kv', k, b).catch(() => { }); } this.ok.add(k); }
       }
-      if (!b && (b = await VShare.fetch(k))) { DB.put('kv', k, b).catch(() => { }); GemTTS.remember(k, b.size); }
+      if (!b && show && VShare.on()) VLog.add('busca do trecho ' + i + ': na estante da família');
+      if (!b && (b = await within(VShare.fetch(k), 25000, null))) { DB.put('kv', k, b).catch(() => { }); GemTTS.remember(k, b.size); }
+      if (!b && show) VLog.add('busca do trecho ' + i + ': narrando agora');
       if (!b) { b = await Voices.synth(c.t, voice, lang, show ? pc => TTS.loading(pc) : null); DB.put('kv', k, b).then(() => { if (Voices.engine() === 'gemini') GemTTS.remember(k, b.size); }).catch(() => { }); VShare.save(k, b); }
       return b;
     })();
@@ -405,12 +410,14 @@ const NeuralPlayer = {
     // played as plain WAV, made fresh in memory: the iPhone now and then stalls on an MP3 (the compact copy kept on the phone and in
     // the family library) and only gives up minutes later. Turning it back into WAV takes a fraction of a second and also proves
     // the copy is whole: one that cannot be opened is thrown away and fetched again right away
-    const tail = this.k >= this.chunks.length - 1 ? 5 : 3;
-    try { b = await this.playable(b, tail); }
+    let tail = this.k >= this.chunks.length - 1 ? 5 : 3;
+    // (the conversion has a time limit too: if the iPhone does not answer, the passage plays as it is, without the silent tail)
+    const conv = async (x) => { const r = await Promise.race([this.playable(x, tail), sleep(10000).then(() => null)]); if (r) return r; VLog.add('conversão sem resposta: tocando como está'); tail = 0; return x; };
+    try { b = await conv(b); }
     catch (e) {
       VLog.add('cópia do trecho ' + this.k + ' não abre (' + (e && e.message) + '): buscando de novo');
       DB.del('kv', this.key(c, this.voice)).catch(() => { }); this.ahead.delete(this.k);
-      try { b = await this.playable(await this.get(this.k, this.voice, this.lang, true), tail); } catch (e2) { VLog.add('ERRO trecho ' + this.k + ' ' + (e2 && e2.message)); if (tok === this.token) TTS.fail(e2); return; }
+      try { b = await conv(await this.get(this.k, this.voice, this.lang, true)); } catch (e2) { VLog.add('ERRO trecho ' + this.k + ' ' + (e2 && e2.message)); if (tok === this.token) TTS.fail(e2); return; }
     }
     if (tok !== this.token || !TTS.playing) return;
     const u = URL.createObjectURL(b); this.urls.push(u); if (this.urls.length > 3) URL.revokeObjectURL(this.urls.shift());
