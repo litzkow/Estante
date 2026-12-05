@@ -6351,11 +6351,13 @@ function wavBlob(f32, rate) {
 /* a short record of what the voice player did, sent to the family library so problems on the phone can be seen */
 const VLog = {
   list: [],
-  init() { if (this.on) return; this.on = true; document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && this.list.length) { clearTimeout(this.tm); this.send(); } }); },
+  // (kept on the phone: when the iPhone closes the app, the next start still shows what happened just before, then "app aberto")
+  init() { if (this.on) return; this.on = true; try { this.list = JSON.parse(localStorage.getItem('vlog') || '[]').slice(-200); } catch (e) { } this.list.push(new Date().toISOString().slice(11, 19) + ' ---- app aberto ----'); document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && this.list.length) { clearTimeout(this.tm); this.send(); } }); },
   add(...a) {
     const line = new Date().toISOString().slice(11, 19) + ' ' + a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' ') + (document.visibilityState === 'hidden' ? ' [tela bloqueada]' : '');
     this.init(); this.list.push(line); if (this.list.length > 300) this.list.shift(); console.log('[voz]', line);
     clearTimeout(this.tm); this.tm = setTimeout(() => this.send(), 4000);
+    clearTimeout(this.tl); this.tl = setTimeout(() => { try { localStorage.setItem('vlog', JSON.stringify(this.list.slice(-200))); } catch (e) { } }, 1000);
   },
   async send() {
     if (typeof Family === 'undefined' || !Family.on) return;
@@ -6491,6 +6493,9 @@ const NeuralPlayer = {
         if (tok !== this.token && !TTS.playing) return;
         if (Book.rec !== rec || Book.ch !== ch) return;
         try { await this.get(j, this.voice, this.lang); } catch (e) { console.warn('voz adiantada', e); return; }
+        // (saved on the phone and in the family library; kept in memory only if it is the very next one: holding the whole
+        // chapter's audio, ~10 MB a passage, made a locked iPhone close the app)
+        if (j > this.k + 1) this.ahead.delete(j);
       }
       await TTS.annPrep(TTS.annText(ch, 'end')).catch(() => { });
       await this.prepChapter(rec, ch + 1);
@@ -6560,8 +6565,13 @@ const NeuralPlayer = {
     if (!ab || ab.duration < 0.3) throw new Error('áudio curto demais');
     const ch = ab.getChannelData(0); let loud = 0; for (let i = 0; i < ch.length; i += 997) if (Math.abs(ch[i]) > 0.01) loud++;
     if (loud < 3) throw new Error('áudio mudo');
-    const f = new Float32Array(ch.length + Math.round(tail * ab.sampleRate)); f.set(ch);
-    return wavBlob(f, ab.sampleRate);
+    // (written straight to 16-bit, silence included: no extra full-size copy in memory)
+    const n = ch.length + Math.round(tail * ab.sampleRate), out = new ArrayBuffer(44 + n * 2), dv = new DataView(out), rate = ab.sampleRate;
+    const w = (o, t) => { for (let i = 0; i < t.length; i++) dv.setUint8(o + i, t.charCodeAt(i)); };
+    w(0, 'RIFF'); dv.setUint32(4, 36 + n * 2, true); w(8, 'WAVEfmt '); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+    dv.setUint32(24, rate, true); dv.setUint32(28, rate * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true); w(36, 'data'); dv.setUint32(40, n * 2, true);
+    const pcm = new Int16Array(out, 44, n); for (let i = 0; i < ch.length; i++) { const v = ch[i]; pcm[i] = v < -1 ? -32768 : v > 1 ? 32767 : v * 32767; }
+    return new Blob([out], { type: 'audio/wav' });
   },
   // the voice has finished the passage and only its silent tail is playing: the next one starts now (already prepared, as a rule);
   // if it is not ready yet, the silence keeps looping until it is
@@ -6644,6 +6654,7 @@ const NeuralPlayer = {
     await this.start(tok);
   },
   async start(tok) {
+    for (const j of [...this.ahead.keys()]) if (j < this.k) this.ahead.delete(j);
     let c = this.chunks[this.k];
     // no passage here but the chapter has text: the passages are rebuilt instead of skipping the whole chapter
     if (!c && this.k < TTS.segs.length && TTS.segs.length && (this.chunks.length === 0 || this.chunks[this.chunks.length - 1].last < TTS.segs.length - 1)) {
@@ -6685,7 +6696,7 @@ const NeuralPlayer = {
       try { b = await conv(await this.get(this.k, this.voice, this.lang, true)); } catch (e2) { VLog.add('ERRO trecho ' + this.k + ' ' + (e2 && e2.message)); if (tok === this.token) TTS.fail(e2); return; }
     }
     if (tok !== this.token || !TTS.playing) return;
-    const u = URL.createObjectURL(b); this.urls.push(u); if (this.urls.length > 3) URL.revokeObjectURL(this.urls.shift());
+    const u = URL.createObjectURL(b); this.urls.push(u); if (this.urls.length > 2) URL.revokeObjectURL(this.urls.shift());
     this.cur = { tok, c, k: this.k };
     const a = this.audio; this.silent = false; a.ontimeupdate = null; a.src = u; a.playbackRate = S.ttsRate || 1; this.handoff = 0; this.tailSec = tail;
     let at = this.resumeAt; this.resumeAt = 0; const frac = this.resumeFrac; this.resumeFrac = 0;
