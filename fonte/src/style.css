@@ -503,6 +503,9 @@ canvas.peel{position:absolute;z-index:4;pointer-events:none}
 /* tradução e modo bilíngue */
 #b-flow .bilingual .bi-tr{color:var(--muted);font-style:normal;margin-top:-.35em;padding-left:.7em;border-left:2px solid var(--accent)}
 #b-flow .bilingual .bi-or{margin-bottom:.3em}
+/* still being translated (it arrives in a few seconds and replaces this) */
+#b-flow .tr-wait{opacity:.45;animation:trwait 1.6s ease-in-out infinite}
+@keyframes trwait{50%{opacity:.25}}
 #b-flow .tr-miss{position:relative}
 #b-flow .tr-miss::after{content:attr(data-miss);display:inline-block;margin-left:.4em;font:600 10px var(--ui,system-ui);color:#c0582c;border:1px solid #c0582c;border-radius:6px;padding:0 5px;vertical-align:middle}
 .steps{padding-left:20px;line-height:1.55}

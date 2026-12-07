@@ -521,6 +521,9 @@ canvas.peel{position:absolute;z-index:4;pointer-events:none}
 /* tradução e modo bilíngue */
 #b-flow .bilingual .bi-tr{color:var(--muted);font-style:normal;margin-top:-.35em;padding-left:.7em;border-left:2px solid var(--accent)}
 #b-flow .bilingual .bi-or{margin-bottom:.3em}
+/* still being translated (it arrives in a few seconds and replaces this) */
+#b-flow .tr-wait{opacity:.45;animation:trwait 1.6s ease-in-out infinite}
+@keyframes trwait{50%{opacity:.25}}
 #b-flow .tr-miss{position:relative}
 #b-flow .tr-miss::after{content:attr(data-miss);display:inline-block;margin-left:.4em;font:600 10px var(--ui,system-ui);color:#c0582c;border:1px solid #c0582c;border-radius:6px;padding:0 5px;vertical-align:middle}
 .steps{padding-left:20px;line-height:1.55}
@@ -4229,7 +4232,9 @@ const Book = {
     const tok = ++this.tok;
     let node;
     try { node = await this.data.chapter(ch); } catch (e) { node = el('div', { class: 'chap' }, el('p', { text: '—' })); }
-    try { node = await Trans.apply(node, ch, this.rec); } catch (e) { console.warn('trans', e); }
+    // (the translation starts with the pages where you are going to land)
+    const focus = where === 'end' ? 1 : where && where.frac != null ? where.frac : 0;
+    try { node = await Trans.apply(node, ch, this.rec, { focus }); } catch (e) { console.warn('trans', e); }
     if (tok !== this.tok) return;
     this.ch = ch;
     this.flow.style.transition = 'none'; this.flow.style.transform = 'translateX(0)';
@@ -4475,6 +4480,19 @@ const Book = {
     $('#b-bmk').replaceChildren(icon(bm ? 'bookmarkF' : 'bookmark'));
     $('#b-bmk').style.color = bm ? 'var(--accent)' : '';
     saveRecSoon(this.rec);
+  },
+  // the text changes under you (the rest of a chapter arriving translated): the exact words at the top of the page stay where you are
+  keepPlace(change) {
+    const off = this.curOff || 0, tn = this.tn || []; let node = null, k = 0;
+    if (tn.length) { let lo = 0, hi = tn.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (tn[m].s <= off) lo = m; else hi = m - 1; } node = tn[lo].n; k = off - tn[lo].s; }
+    const blk = node && node.parentElement ? node.parentElement.closest('p,h1,h2,h3,h4,h5,h6,li,blockquote,div') : null;
+    change();
+    this.measure(); this.buildTN();
+    let p = null;
+    if (node && node.isConnected && node.length) { const x = this.charX(node, clamp(k, 0, node.length - 1)); if (x != null) p = this.pageOfX(x); }
+    if (p == null && blk && blk.isConnected) { const q = blk.getClientRects()[0]; if (q) p = this.pageOfX(this.absX(q)); }
+    if (p == null) p = this.pageOfOffset(off);
+    this.showPage(p, false);
   },
   relayout() {
     if (!this.data) return;
@@ -5506,11 +5524,22 @@ const TTS = {
     if (!this.engineAudio() && !this.supported()) { toast(t('ttsNo')); return; }
     if (this.engineAudio()) { NeuralPlayer.init(); this.unlock(); }
     this.open = true; $('#v-book').classList.add('tts-on'); this.ui(); this.fpOpen();
-    this.build();
-    const off = Book.curOff || 0;
-    this.i = Math.max(0, this.segs.findIndex(s => s.e > off));
-    if (this.engineAudio()) NeuralPlayer.build();
-    this.play();
+    this.waitTrans().then(() => {
+      this.build();
+      const off = Book.curOff || 0;
+      this.i = Math.max(0, this.segs.findIndex(s => s.e > off));
+      if (this.engineAudio()) NeuralPlayer.build();
+      this.play();
+    });
+  },
+  // the chapter is still being translated (its first pages are on screen, the rest is coming): the voice waits for all of it
+  async waitTrans() {
+    if (!Book.flow || !Book.flow.querySelector('.tr-wait') || !Book.rec) return false;
+    const p = Trans.pending.get(Trans.key(Book.rec, Book.ch)); if (!p) return false;
+    const r = p.r, tick = () => { if (r && r.tr) { const k = r.tr.filter(Boolean).length; busy(t('trChapter', { n: Math.round(k / r.tr.length * 100) })); } };
+    tick(); if (r) r.subs.add(tick);
+    try { await p; } catch (e) { } finally { if (r) r.subs.delete(tick); busy(null); }
+    return true;
   },
   // iPhone only lets audio start from a tap: start the player silently right now, inside the tap
   unlock() {
@@ -5529,6 +5558,7 @@ const TTS = {
     if (!this.engineAudio()) return this.speak();
     this.unlock();
     if (NeuralPlayer.resume()) return;
+    if (await this.waitTrans()) { this.build(); this.i = Math.max(0, this.segs.findIndex(s => s.e > (Book.curOff || 0))); if (this.engineAudio()) NeuralPlayer.build(); if (!this.playing) return; }
     const lang = this.lang(), list = await Voices.list(lang), v = Voices.current(lang, list);
     if (!v) { this.fail(new Error(t('ttsNoVoices'))); return; }
     this.vname = v.name; this.ui();
@@ -5665,6 +5695,7 @@ const TTS = {
     if (ann) { await sleep(1500); if (!this.playing) return; }
     await Book.turnChapter(Book.ch + 1, { frac: 0 }, 1);
     Resume.save(Book.rec); saveRec(Book.rec).catch(() => { }); // where you are is saved before the next chapter even starts
+    await this.waitTrans();
     this.build(); this.i = 0; this.ui();
     // audiobooks already read their own chapter title; the live voices get the announcement and skip the title line
     const lang0 = this.lang(), v0 = this.engineAudio() ? Voices.current(lang0, await Voices.list(lang0)) : null, isAb = v0 && v0.id.startsWith('a:');
@@ -6522,7 +6553,7 @@ const NeuralPlayer = {
     const done = 'chprep:' + AudioBook.key(rec) + '|' + ch + '|' + (this.voice || '') + '|' + GemTTS.voiceNow(); if (this.prepped && this.prepped.has(done)) return;
     if (Trans.mode(rec) !== 'orig') { Trans.ahead(rec, ch); const pend = Trans.pending.get(Trans.key(rec, ch)); if (pend) await pend; }
     if (Book.rec !== rec) return;
-    let node = await Book.data.chapter(ch); node = await Trans.apply(node, ch, rec);
+    let node = await Book.data.chapter(ch); node = await Trans.apply(node, ch, rec, { full: true, quiet: true });
     // a translated book: if the translation of that chapter failed (all or part), nothing is narrated ahead in the original language;
     // it is tried again when you get there
     if (Trans.mode(rec) !== 'orig' && (node.querySelector('.tr-miss') || !node.querySelector('[lang="' + Trans.target(rec) + '"]'))) { VLog.add('capítulo ' + ch + ' sem tradução completa: não narro adiantado'); return; }
@@ -7018,19 +7049,56 @@ Return JSON: {"t": [translated strings, one per input item], "g": {new important
   ahead(rec, ch) {
     if (!rec || this.mode(rec) === 'orig' || !AI.fn || !Book.data || ch < 0 || ch >= Book.data.count || GemTTS.over()) return;
     const key = this.key(rec, ch); if (this.pending.has(key)) return;
-    const run = (async () => {
-      const have = await DB.get('kv', key).catch(() => null);
+    // (a placeholder until the chapter is read, so it is not started twice)
+    const boot = (async () => {
       const node = await Book.data.chapter(ch);
       const texts = this.blocks(node).map(e => e.textContent.replace(/\s+/g, ' ').trim());
-      if (Array.isArray(have) && have.length === texts.length && !have.some(x => x === null)) return;
-      const prev = Array.isArray(have) && have.length === texts.length ? have : null;
-      const need = texts.map((x, i) => prev && prev[i] ? null : i).filter(i => i !== null);
-      if (!need.length) return;
-      const got = await this.translateTexts(rec, need.map(i => texts[i]));
-      const tr = prev || new Array(texts.length).fill(null); need.forEach((i, k) => { tr[i] = got[k]; });
-      await DB.put('kv', key, tr);
-    })().catch(e => console.warn('tradução adiantada', e)).finally(() => this.pending.delete(key));
-    this.pending.set(key, run);
+      this.pending.delete(key);
+      const r = this.runner(rec, ch, texts); return r.promise;
+    })().catch(e => { console.warn('tradução adiantada', e); this.pending.delete(key); });
+    this.pending.set(key, boot);
+  },
+  // a chapter is translated in small passages (~2 pages each), in the order you will read them, and each passage is kept as soon
+  // as it is ready. Whoever needs it (the page you are on, the voice, the next chapter) waits only for the passages it needs.
+  runner(rec, ch, texts) {
+    const key = this.key(rec, ch), old = this.pending.get(key);
+    if (old && old.r && old.r.texts.length === texts.length) return old.r;
+    const r = { texts, tr: null, order: null, subs: new Set(), waits: [], failed: new Set(), done: false, error: null };
+    const settle = () => { r.waits = r.waits.filter(w => { if (r.done || w.idx.every(i => r.tr[i] || r.failed.has(i))) { w.ok(); return false; } return true; }); };
+    r.promise = (async () => {
+      let tr = await DB.get('kv', key).catch(() => null);
+      if (!Array.isArray(tr) || tr.length !== texts.length) tr = new Array(texts.length).fill(null);
+      r.tr = tr; settle();
+      for (;;) {
+        const order = r.order || texts.map((_, i) => i);
+        const todo = order.filter(i => !tr[i] && !r.failed.has(i) && texts[i]);
+        if (!todo.length) break;
+        // two passages at a time (the first two pages arrive together)
+        const slices = []; let q = todo.slice();
+        while (q.length && slices.length < 2) { const sl = []; let n = 0; for (const i of q) { if (sl.length && n + texts[i].length > 2600) break; sl.push(i); n += texts[i].length; } slices.push(sl); q = q.slice(sl.length); }
+        let stop = false;
+        await Promise.all(slices.map(async slice => {
+          let got;
+          try { got = await this.translateTexts(rec, slice.map(i => texts[i])); } catch (e) { r.error = e; stop = true; return; }
+          slice.forEach((i, k) => { if (got[k]) tr[i] = got[k]; else r.failed.add(i); });
+          DB.put('kv', key, tr).catch(() => { });
+          for (const f of [...r.subs]) { try { f(slice); } catch (e) { console.warn(e); } }
+          settle();
+        }));
+        if (stop) break;
+      }
+      for (let i = 0; i < texts.length; i++) if (!texts[i] && !tr[i]) tr[i] = '';
+      r.done = true; settle();
+      for (const f of [...r.subs]) { try { f(null); } catch (e) { console.warn(e); } }
+      return tr;
+    })().finally(() => { if (this.pending.get(key) === r.promise) this.pending.delete(key); });
+    r.promise.r = r;
+    this.pending.set(key, r.promise);
+    return r;
+  },
+  waitFor(r, idx) {
+    if (r.done || (r.tr && idx.every(i => r.tr[i] || r.failed.has(i)))) return Promise.resolve();
+    return new Promise(ok => r.waits.push({ idx, ok }));
   },
   // the book follows the app language: a book only in the other language opens already translated.
   // Nothing is spent until the book is opened; each chapter is translated once and kept on this device.
@@ -7044,39 +7112,65 @@ Return JSON: {"t": [translated strings, one per input item], "g": {new important
     } else if (rec.trAuto && rec.trMode !== 'orig' && (src === app || hasOwn)) { rec.trMode = 'orig'; rec.trAuto = false; await saveRec(rec); }
   },
   // called by the reader for every chapter before it is laid out
-  async apply(wrap, ch, rec) {
+  // The pages around where you are come first (about two pages): the chapter opens as soon as they are ready and the rest is
+  // swapped in while you read, the pages laid out again around your place. With the voice on (or for the voice), the whole
+  // chapter is waited for, so nothing is ever narrated in the original language.
+  async apply(wrap, ch, rec, opts = {}) {
     const mode = this.mode(rec); if (mode === 'orig') return wrap;
-    // already being prepared in the background: wait for it instead of starting again
-    const pend = this.pending.get(this.key(rec, ch));
-    if (pend) { busy(t('trChapter', { n: 0 })); try { await pend; } catch (e) { } busy(null); }
     setTimeout(() => this.ahead(rec, ch + 1), 1500);
+    const key = this.key(rec, ch);
     const bl = this.blocks(wrap), texts = bl.map(e => e.textContent.replace(/\s+/g, ' ').trim());
-    let tr = await DB.get('kv', this.key(rec, ch)).catch(() => null);
-    if (!Array.isArray(tr) || tr.length !== texts.length || tr.some(x => x === null)) {
+    let tr = await DB.get('kv', key).catch(() => null), r = null;
+    const complete = Array.isArray(tr) && tr.length === texts.length && !tr.some(x => x === null);
+    if (!complete) {
       if (!AI.fn) { toast(t('aiNeedKey')); return wrap; }
+      // (the next chapter may just be starting in the background: join it instead of waiting for all of it)
+      for (let k = 0; k < 50 && this.pending.get(key) && !this.pending.get(key).r; k++) await sleep(100);
       if (GemTTS.over()) { toast(t('gemBudgetHit', { b: GemTTS.money(GemTTS.budget()) }), 5000); if (!Array.isArray(tr)) return wrap; }
-      const prev = Array.isArray(tr) && tr.length === texts.length ? tr : null;
-      const need = texts.map((x, i) => prev && prev[i] ? null : i).filter(i => i !== null);
-      busy(t('trChapter', { n: 0 }));
-      try {
-        const got = await this.translateTexts(rec, need.map(i => texts[i]), p => busy(t('trChapter', { n: p })));
-        tr = prev || new Array(texts.length).fill(null);
-        need.forEach((i, k) => { tr[i] = got[k]; });
-        DB.put('kv', this.key(rec, ch), tr).catch(() => { });
-      } catch (e) { busy(null); toast(AI.errText(e)); if (!prev) return wrap; tr = prev; }
-      busy(null);
+      r = this.runner(rec, ch, texts);
+      // (by letters, not paragraphs: where you land is a point in the text; ~1 page before it and ~2 after)
+      const N = texts.length, tot = texts.reduce((x, y) => x + y.length, 0), want = (opts.focus || 0) * tot;
+      let c0 = 0, acc = 0; while (c0 < N - 1 && acc + texts[c0].length < want) { acc += texts[c0].length; c0++; }
+      let a = c0, n = 0; while (a > 0 && n < 1400) { a--; n += texts[a].length; }
+      let b = c0; n = 0; while (b < N && (n < 3000 || b - a < 4)) { n += texts[b].length; b++; }
+      const win = []; for (let i = a; i < b; i++) win.push(i);
+      const after = []; for (let i = b; i < N; i++) after.push(i);
+      const before = []; for (let i = a - 1; i >= 0; i--) before.push(i);
+      r.order = [...win, ...after, ...before];
+      const full = opts.full || (typeof TTS !== 'undefined' && TTS.playing);
+      const need = full ? texts.map((_, i) => i) : win;
+      const prog = () => { const tt = r.tr || []; busy(t('trChapter', { n: Math.round(need.filter(i => tt[i] || r.failed.has(i)).length / need.length * 100) })); };
+      if (!opts.quiet) { prog(); r.subs.add(prog); }
+      try { await this.waitFor(r, need); } finally { r.subs.delete(prog); if (!opts.quiet) busy(null); }
+      if (r.error && !(r.tr || []).some(Boolean)) { toast(AI.errText(r.error)); return wrap; }
+      tr = r.tr;
     }
-    const gl = await this.glossary(rec);
-    bl.forEach((e, i) => {
+    const gl = await this.glossary(rec), tgt = this.target(rec);
+    const put = (e, i) => {
       const x = this.fixTerms(tr[i], gl, rec);
-      if (!x) { e.classList.add('tr-miss'); e.setAttribute('data-miss', t('trMissing')); return; }
-      if (mode === 'tr') { e.textContent = x; e.setAttribute('lang', this.target(rec)); }
+      if (!x) {
+        if (r && !r.done && !r.failed.has(i) && texts[i]) e.classList.add('tr-wait');
+        else if (texts[i]) { e.classList.add('tr-miss'); e.setAttribute('data-miss', t('trMissing')); }
+        return;
+      }
+      if (mode === 'tr') { e.textContent = x; e.setAttribute('lang', tgt); }
       else {
-        const c = document.createElement(e.tagName === 'LI' ? 'div' : e.tagName); c.className = 'bi-tr'; c.textContent = x; c.setAttribute('lang', this.target(rec));
+        const c = document.createElement(e.tagName === 'LI' ? 'div' : e.tagName); c.className = 'bi-tr'; c.textContent = x; c.setAttribute('lang', tgt);
         e.classList.add('bi-or'); e.after(c);
       }
-    });
+    };
+    bl.forEach(put);
     wrap.classList.toggle('bilingual', mode === 'bi');
+    if (r && !r.done) {
+      const upd = (slice) => {
+        const idx = (slice || bl.map((_, i) => i)).filter(i => bl[i] && bl[i].classList.contains('tr-wait'));
+        if (!slice) r.subs.delete(upd);
+        if (!idx.length) return;
+        const swap = () => { for (const i of idx) { bl[i].classList.remove('tr-wait'); put(bl[i], i); } };
+        if (typeof Book !== 'undefined' && Book.flow && Book.flow.contains(wrap) && Book.pages) Book.keepPlace(swap); else swap();
+      };
+      r.subs.add(upd);
+    }
     return wrap;
   },
   sheetGroup(rec, after) {
@@ -7141,50 +7235,10 @@ const Family = {
     return r;
   },
   repo() { return '/repos/' + S.famRepo.replace(/^https?:\/\/github\.com\//, '').replace(/\.git$/, '').replace(/\/+$/, ''); },
-  // ---------- onde ficam os livros: no GitHub (antigo) ou no Google Drive, pela ponte grátis ----------
-  // armazem.json na biblioteca diz { "livros": "drive", "ponte": "https://..." }; sem ele, tudo continua no GitHub.
-  async armazem() {
-    if (this._arm && Date.now() - this._armAt < 600000) return this._arm;
-    let j = null; try { j = await this.getJSON('armazem.json'); } catch (e) { }
-    this._arm = j && j.livros === 'drive' && j.ponte ? { drive: true, ponte: String(j.ponte).replace(/\/+$/, '') } : { drive: false };
-    this._armAt = Date.now();
-    return this._arm;
-  },
-  async ponte(path, opts = {}) {
-    const a = await this.armazem();
-    const r = await fetch(a.ponte + path, { ...opts, headers: { Authorization: 'Bearer ' + S.famToken, ...(opts.headers || {}) } });
-    if (r.status === 401 || r.status === 403) throw new Error(t('famDenied'));
-    if (r.status === 404 && !opts.ok404) throw new Error(t('famNotFound'));
-    return r;
-  },
-  // o arquivo de um livro da biblioteca (do Drive ou do GitHub)
-  async raw(f) {
-    const a = await this.armazem();
-    if (a.drive && /^livros\//.test(f.path)) return this.ponte('/arquivo/' + f.path.split('/').map(encodeURIComponent).join('/'));
-    return this.api(this.repo() + '/contents/' + f.path.split('/').map(encodeURIComponent).join('/'), { raw: true });
-  },
   async list() {
-    const a = await this.armazem();
-    if (a.drive) {
-      const r = await this.ponte('/lista?pasta=livros', { ok404: true });
-      if (!r.ok) return [];
-      const j = await r.json(); return Array.isArray(j) ? j.filter(f => f.type === 'file') : [];
-    }
     const r = await this.api(this.repo() + '/contents/livros', { ok404: true });
     if (r.status === 404) return [];
     const j = await r.json(); return Array.isArray(j) ? j.filter(f => f.type === 'file') : [];
-  },
-  // na mudança para o Drive: o que este celular já tinha recebido do GitHub continua contado como recebido (pelo nome)
-  async migrarRecebidos() {
-    if (S.famDriveMig) return;
-    try {
-      const r = await this.api(this.repo() + '/contents/livros', { ok404: true });
-      const j = r.ok ? await r.json() : [];
-      const got = new Set(S.famGot || []), nomes = new Set(S.famGotN || []);
-      for (const f of Array.isArray(j) ? j : []) if (got.has(f.sha)) nomes.add(f.name);
-      setS('famGotN', [...nomes]);
-    } catch (e) { console.warn('migrar recebidos', e); return; }
-    setS('famDriveMig', true);
   },
   safe(name) { return name.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^\w.\- ]+/g, '').replace(/\s+/g, ' ').trim() || 'livro'; },
   b64(buf) {
@@ -7194,11 +7248,6 @@ const Family = {
   },
   async upload(blob, name) {
     if (blob.size > 95 * 1024 * 1024) throw new Error(t('famTooBig', { f: name }));
-    if ((await this.armazem()).drive) {
-      const r = await this.ponte('/arquivo/livros/' + encodeURIComponent(this.safe(name)), { method: 'PUT', body: blob, headers: { 'Content-Type': 'application/octet-stream' } });
-      if (!r.ok) throw new Error('upload ' + r.status);
-      return;
-    }
     const R = this.repo();
     const ref = await (await this.api(R + '/git/ref/heads/main')).json();
     const head = ref.object.sha;
@@ -7324,7 +7373,7 @@ const Family = {
     // (a comic that is only in the cloud right now is not downloaded: the fixed file comes down when it is opened)
     const here = !!(await DB.get('files', b.id).catch(() => null));
     let blob = null;
-    if (here) { const r = await this.raw(f); blob = await r.blob(); if (!blob.size) throw new Error('empty'); }
+    if (here) { const r = await this.api(this.repo() + '/contents/' + f.path.split('/').map(encodeURIComponent).join('/'), { raw: true }); blob = await r.blob(); if (!blob.size) throw new Error('empty'); }
     const oldIns = (b.ins || []).slice().sort((a, b) => a - b), newIns = x.ins.slice().sort((a, b) => a - b);
     const toOrig = o => oldIns.includes(o) ? -1 : o - oldIns.filter(p => p < o).length;
     const toNew = q => { let n = q; for (const p of newIns) if (p <= n) n++; return n; };
@@ -7352,7 +7401,7 @@ const Family = {
     const remote = this.remote && Date.now() - this.remoteAt < 600000 ? this.remote : await this.list();
     this.remote = remote; this.remoteAt = Date.now();
     const f = this.cloudFile(rec, remote); if (!f) return null;
-    const r = await this.raw(f);
+    const r = await this.api(this.repo() + '/contents/' + f.path.split('/').map(encodeURIComponent).join('/'), { raw: true });
     if (!r.ok) throw new Error('download ' + r.status);
     const total = f.size || +r.headers.get('content-length') || 0;
     let blob;
@@ -7419,8 +7468,6 @@ const Family = {
     if (!DB.ok || DB.readFail) return;
     this.syncing = true;
     try {
-      this._arm = null; // olha de novo onde ficam os livros
-      if ((await this.armazem()).drive) await this.migrarRecebidos();
       const remote = await this.list();
       const cat = await this.catalog();
       // a file that was fixed in the family library (v changed): drop the old copy so the new one comes down
@@ -7434,20 +7481,19 @@ const Family = {
       if (gone.size) { const all = await DB.all('books'); for (const b of all.filter(b => gone.has(this.safe(b.fname || '')))) for (const d of all.filter(d => d.id === b.id || d.fileOf === b.id)) { await DB.del('books', d.id); await DB.del('files', d.id); await DB.delPrefix('kv', 'pn:' + d.id + ':'); } }
       const have = new Set((await DB.all('books')).map(b => this.safe(b.fname || '')));
       if (DB.readFail) return;
-      const got = new Set(S.famGot || []), gotN = new Set(S.famGotN || []);
-      const todo = remote.filter(f => !have.has(f.name) && !got.has(f.sha) && !gotN.has(f.name) && !gone.has(f.name));
+      const got = new Set(S.famGot || []);
+      const todo = remote.filter(f => !have.has(f.name) && !got.has(f.sha) && !gone.has(f.name));
       // everything new comes down quietly and stays out of sight; then the shelf changes once, already named and with covers
       for (const f of todo) this.incoming.add(f.name);
       let k = 0;
       try {
         for (const f of todo) {
           this.progress(++k, todo.length);
-          const r = await this.raw(f);
-          if (!r.ok) throw new Error('download ' + r.status);
+          const r = await this.api(this.repo() + '/contents/' + f.path.split('/').map(encodeURIComponent).join('/'), { raw: true });
           const blob = await r.blob();
           this.importing = true;
           try { await importFiles([new File([blob], f.name)], { quiet: true }); } finally { this.importing = false; }
-          got.add(f.sha); setS('famGot', [...got]); gotN.add(f.name); setS('famGotN', [...gotN]);
+          got.add(f.sha); setS('famGot', [...got]);
         }
         if (todo.length || gone.size) await splitCollections(true);
         if (cat) await this.tag(cat, true);

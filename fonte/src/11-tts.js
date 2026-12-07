@@ -89,11 +89,22 @@ const TTS = {
     if (!this.engineAudio() && !this.supported()) { toast(t('ttsNo')); return; }
     if (this.engineAudio()) { NeuralPlayer.init(); this.unlock(); }
     this.open = true; $('#v-book').classList.add('tts-on'); this.ui(); this.fpOpen();
-    this.build();
-    const off = Book.curOff || 0;
-    this.i = Math.max(0, this.segs.findIndex(s => s.e > off));
-    if (this.engineAudio()) NeuralPlayer.build();
-    this.play();
+    this.waitTrans().then(() => {
+      this.build();
+      const off = Book.curOff || 0;
+      this.i = Math.max(0, this.segs.findIndex(s => s.e > off));
+      if (this.engineAudio()) NeuralPlayer.build();
+      this.play();
+    });
+  },
+  // the chapter is still being translated (its first pages are on screen, the rest is coming): the voice waits for all of it
+  async waitTrans() {
+    if (!Book.flow || !Book.flow.querySelector('.tr-wait') || !Book.rec) return false;
+    const p = Trans.pending.get(Trans.key(Book.rec, Book.ch)); if (!p) return false;
+    const r = p.r, tick = () => { if (r && r.tr) { const k = r.tr.filter(Boolean).length; busy(t('trChapter', { n: Math.round(k / r.tr.length * 100) })); } };
+    tick(); if (r) r.subs.add(tick);
+    try { await p; } catch (e) { } finally { if (r) r.subs.delete(tick); busy(null); }
+    return true;
   },
   // iPhone only lets audio start from a tap: start the player silently right now, inside the tap
   unlock() {
@@ -112,6 +123,7 @@ const TTS = {
     if (!this.engineAudio()) return this.speak();
     this.unlock();
     if (NeuralPlayer.resume()) return;
+    if (await this.waitTrans()) { this.build(); this.i = Math.max(0, this.segs.findIndex(s => s.e > (Book.curOff || 0))); if (this.engineAudio()) NeuralPlayer.build(); if (!this.playing) return; }
     const lang = this.lang(), list = await Voices.list(lang), v = Voices.current(lang, list);
     if (!v) { this.fail(new Error(t('ttsNoVoices'))); return; }
     this.vname = v.name; this.ui();
@@ -248,6 +260,7 @@ const TTS = {
     if (ann) { await sleep(1500); if (!this.playing) return; }
     await Book.turnChapter(Book.ch + 1, { frac: 0 }, 1);
     Resume.save(Book.rec); saveRec(Book.rec).catch(() => { }); // where you are is saved before the next chapter even starts
+    await this.waitTrans();
     this.build(); this.i = 0; this.ui();
     // audiobooks already read their own chapter title; the live voices get the announcement and skip the title line
     const lang0 = this.lang(), v0 = this.engineAudio() ? Voices.current(lang0, await Voices.list(lang0)) : null, isAb = v0 && v0.id.startsWith('a:');

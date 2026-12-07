@@ -242,7 +242,7 @@ const NeuralPlayer = {
     const done = 'chprep:' + AudioBook.key(rec) + '|' + ch + '|' + (this.voice || '') + '|' + GemTTS.voiceNow(); if (this.prepped && this.prepped.has(done)) return;
     if (Trans.mode(rec) !== 'orig') { Trans.ahead(rec, ch); const pend = Trans.pending.get(Trans.key(rec, ch)); if (pend) await pend; }
     if (Book.rec !== rec) return;
-    let node = await Book.data.chapter(ch); node = await Trans.apply(node, ch, rec);
+    let node = await Book.data.chapter(ch); node = await Trans.apply(node, ch, rec, { full: true, quiet: true });
     // a translated book: if the translation of that chapter failed (all or part), nothing is narrated ahead in the original language;
     // it is tried again when you get there
     if (Trans.mode(rec) !== 'orig' && (node.querySelector('.tr-miss') || !node.querySelector('[lang="' + Trans.target(rec) + '"]'))) { VLog.add('capítulo ' + ch + ' sem tradução completa: não narro adiantado'); return; }

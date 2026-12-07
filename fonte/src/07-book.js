@@ -196,7 +196,9 @@ const Book = {
     const tok = ++this.tok;
     let node;
     try { node = await this.data.chapter(ch); } catch (e) { node = el('div', { class: 'chap' }, el('p', { text: '—' })); }
-    try { node = await Trans.apply(node, ch, this.rec); } catch (e) { console.warn('trans', e); }
+    // (the translation starts with the pages where you are going to land)
+    const focus = where === 'end' ? 1 : where && where.frac != null ? where.frac : 0;
+    try { node = await Trans.apply(node, ch, this.rec, { focus }); } catch (e) { console.warn('trans', e); }
     if (tok !== this.tok) return;
     this.ch = ch;
     this.flow.style.transition = 'none'; this.flow.style.transform = 'translateX(0)';
@@ -442,6 +444,19 @@ const Book = {
     $('#b-bmk').replaceChildren(icon(bm ? 'bookmarkF' : 'bookmark'));
     $('#b-bmk').style.color = bm ? 'var(--accent)' : '';
     saveRecSoon(this.rec);
+  },
+  // the text changes under you (the rest of a chapter arriving translated): the exact words at the top of the page stay where you are
+  keepPlace(change) {
+    const off = this.curOff || 0, tn = this.tn || []; let node = null, k = 0;
+    if (tn.length) { let lo = 0, hi = tn.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (tn[m].s <= off) lo = m; else hi = m - 1; } node = tn[lo].n; k = off - tn[lo].s; }
+    const blk = node && node.parentElement ? node.parentElement.closest('p,h1,h2,h3,h4,h5,h6,li,blockquote,div') : null;
+    change();
+    this.measure(); this.buildTN();
+    let p = null;
+    if (node && node.isConnected && node.length) { const x = this.charX(node, clamp(k, 0, node.length - 1)); if (x != null) p = this.pageOfX(x); }
+    if (p == null && blk && blk.isConnected) { const q = blk.getClientRects()[0]; if (q) p = this.pageOfX(this.absX(q)); }
+    if (p == null) p = this.pageOfOffset(off);
+    this.showPage(p, false);
   },
   relayout() {
     if (!this.data) return;
