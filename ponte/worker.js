@@ -48,6 +48,7 @@ const okCache = new Map(); // hash da chave -> expira em
 // ids das pastas na memória do Worker: cada leitura do KV conta na cota grátis (100 mil por dia), e uma cópia grande
 // lia o KV várias vezes por arquivo (07/12/2026: a cópia da Tábula chegou a 50% da cota)
 const dirCache = new Map();
+let refreshMem = null;
 
 export default {
   async fetch(req, env) {
@@ -82,6 +83,10 @@ export default {
   },
 };
 
+// ---------- KV: se a cota grátis do dia acabar, a ponte segue funcionando (só sem guardar atalhos) ----------
+async function kvGet(env, k, tipo) { try { return await env.KV.get(k, tipo); } catch (e) { return null; } }
+async function kvPut(env, k, v, o) { try { await env.KV.put(k, v, o); } catch (e) { /* segue */ } }
+
 // ---------- qual app (cada um com a sua pasta) ----------
 function qualApp(req, env) {
   const pedido = (req.headers.get('X-Repo') || '').trim().toLowerCase();
@@ -100,13 +105,13 @@ async function autorizado(req, env, repo) {
   const k = await hash(repo + ' ' + tok);
   const ate = okCache.get(k);
   if (ate && ate > Date.now()) return true;
-  const kv = await env.KV.get('ok:' + k);
+  const kv = await kvGet(env, 'ok:' + k);
   if (kv && +kv > Date.now()) { okCache.set(k, +kv); return true; }
   const r = await fetch('https://api.github.com/repos/' + repo, { headers: { Authorization: 'Bearer ' + tok, 'User-Agent': 'estante-ponte', Accept: 'application/vnd.github+json' } });
   if (!r.ok) return false;
   const exp = Date.now() + 6 * 3600e3;
   okCache.set(k, exp);
-  await env.KV.put('ok:' + k, String(exp), { expirationTtl: 6 * 3600 });
+  await kvPut(env, 'ok:' + k, String(exp), { expirationTtl: 6 * 3600 });
   return true;
 }
 async function hash(s) {
@@ -146,9 +151,9 @@ function pagina(msg) {
 }
 async function acesso(env) {
   if (tokenCache && tokenCache.exp > Date.now()) return tokenCache.token;
-  const kv = await env.KV.get('access', 'json');
+  const kv = await kvGet(env, 'access', 'json');
   if (kv && kv.exp > Date.now()) { tokenCache = kv; return kv.token; }
-  const refresh = await env.KV.get('refresh');
+  const refresh = refreshMem || (refreshMem = await kvGet(env, 'refresh'));
   if (!refresh) throw new Error('o Drive ainda não foi ligado');
   const r = await fetch('https://oauth2.googleapis.com/token', {
     method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -157,7 +162,7 @@ async function acesso(env) {
   const j = await r.json();
   if (!r.ok) throw new Error('Drive: ' + (j.error || r.status));
   tokenCache = { token: j.access_token, exp: Date.now() + (j.expires_in - 120) * 1000 };
-  await env.KV.put('access', JSON.stringify(tokenCache), { expirationTtl: Math.max(60, j.expires_in - 120) });
+  await kvPut(env, 'access', JSON.stringify(tokenCache), { expirationTtl: Math.max(60, j.expires_in - 120) });
   return tokenCache.token;
 }
 async function gd(env, path, opts = {}) {
@@ -180,7 +185,9 @@ async function pasta(env, partes, criar) {
     const chave = env.PREFIXO + partes.slice(0, i + 1).join('/');
     const mem = dirCache.get(chave);
     if (mem) { id = mem; continue; }
-    const salvo = await env.KV.get(chave);
+    // só a Estante guarda as pastas no KV (gravações grátis: 1000 por dia; a Tábula tem quase mil pastas)
+    const guarda = env.PREFIXO === 'dir:';
+    const salvo = guarda ? await kvGet(env, chave) : null;
     if (salvo) { dirCache.set(chave, salvo); id = salvo; continue; }
     let f = await filho(env, id, partes[i], 'pasta');
     if (!f) {
@@ -189,7 +196,7 @@ async function pasta(env, partes, criar) {
       f = await r.json(); if (!r.ok) throw new Error('Drive: ' + JSON.stringify(f.error || f));
     }
     // a cota grátis de gravações do KV é 1000 por dia: se acabar, a pasta funciona do mesmo jeito (só não fica guardada)
-    try { await env.KV.put(chave, f.id); } catch (e) { /* segue */ }
+    if (guarda) await kvPut(env, chave, f.id);
     dirCache.set(chave, f.id);
     id = f.id;
   }
