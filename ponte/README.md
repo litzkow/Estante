@@ -5,3 +5,5 @@ Worker grátis do Cloudflare (`estante-ponte.litzkowthiago.workers.dev`) que gua
 - Só abre para quem tem a chave da biblioteca da família (o mesmo token do GitHub que o app já usa).
 - O Drive é ligado uma vez em `/auth/start`, só com a conta litzkowthiago@gmail.com.
 - Custo: US$ 0 (Workers e KV no plano grátis; o Drive já é pago pelo Google One).
+
+Publicada pelo Cloudflare Workers Builds (pasta `ponte/` deste repositório).
