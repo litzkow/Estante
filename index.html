@@ -7141,10 +7141,50 @@ const Family = {
     return r;
   },
   repo() { return '/repos/' + S.famRepo.replace(/^https?:\/\/github\.com\//, '').replace(/\.git$/, '').replace(/\/+$/, ''); },
+  // ---------- onde ficam os livros: no GitHub (antigo) ou no Google Drive, pela ponte grátis ----------
+  // armazem.json na biblioteca diz { "livros": "drive", "ponte": "https://..." }; sem ele, tudo continua no GitHub.
+  async armazem() {
+    if (this._arm && Date.now() - this._armAt < 600000) return this._arm;
+    let j = null; try { j = await this.getJSON('armazem.json'); } catch (e) { }
+    this._arm = j && j.livros === 'drive' && j.ponte ? { drive: true, ponte: String(j.ponte).replace(/\/+$/, '') } : { drive: false };
+    this._armAt = Date.now();
+    return this._arm;
+  },
+  async ponte(path, opts = {}) {
+    const a = await this.armazem();
+    const r = await fetch(a.ponte + path, { ...opts, headers: { Authorization: 'Bearer ' + S.famToken, ...(opts.headers || {}) } });
+    if (r.status === 401 || r.status === 403) throw new Error(t('famDenied'));
+    if (r.status === 404 && !opts.ok404) throw new Error(t('famNotFound'));
+    return r;
+  },
+  // o arquivo de um livro da biblioteca (do Drive ou do GitHub)
+  async raw(f) {
+    const a = await this.armazem();
+    if (a.drive && /^livros\//.test(f.path)) return this.ponte('/arquivo/' + f.path.split('/').map(encodeURIComponent).join('/'));
+    return this.api(this.repo() + '/contents/' + f.path.split('/').map(encodeURIComponent).join('/'), { raw: true });
+  },
   async list() {
+    const a = await this.armazem();
+    if (a.drive) {
+      const r = await this.ponte('/lista?pasta=livros', { ok404: true });
+      if (!r.ok) return [];
+      const j = await r.json(); return Array.isArray(j) ? j.filter(f => f.type === 'file') : [];
+    }
     const r = await this.api(this.repo() + '/contents/livros', { ok404: true });
     if (r.status === 404) return [];
     const j = await r.json(); return Array.isArray(j) ? j.filter(f => f.type === 'file') : [];
+  },
+  // na mudança para o Drive: o que este celular já tinha recebido do GitHub continua contado como recebido (pelo nome)
+  async migrarRecebidos() {
+    if (S.famDriveMig) return;
+    try {
+      const r = await this.api(this.repo() + '/contents/livros', { ok404: true });
+      const j = r.ok ? await r.json() : [];
+      const got = new Set(S.famGot || []), nomes = new Set(S.famGotN || []);
+      for (const f of Array.isArray(j) ? j : []) if (got.has(f.sha)) nomes.add(f.name);
+      setS('famGotN', [...nomes]);
+    } catch (e) { console.warn('migrar recebidos', e); return; }
+    setS('famDriveMig', true);
   },
   safe(name) { return name.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^\w.\- ]+/g, '').replace(/\s+/g, ' ').trim() || 'livro'; },
   b64(buf) {
@@ -7154,6 +7194,11 @@ const Family = {
   },
   async upload(blob, name) {
     if (blob.size > 95 * 1024 * 1024) throw new Error(t('famTooBig', { f: name }));
+    if ((await this.armazem()).drive) {
+      const r = await this.ponte('/arquivo/livros/' + encodeURIComponent(this.safe(name)), { method: 'PUT', body: blob, headers: { 'Content-Type': 'application/octet-stream' } });
+      if (!r.ok) throw new Error('upload ' + r.status);
+      return;
+    }
     const R = this.repo();
     const ref = await (await this.api(R + '/git/ref/heads/main')).json();
     const head = ref.object.sha;
@@ -7279,7 +7324,7 @@ const Family = {
     // (a comic that is only in the cloud right now is not downloaded: the fixed file comes down when it is opened)
     const here = !!(await DB.get('files', b.id).catch(() => null));
     let blob = null;
-    if (here) { const r = await this.api(this.repo() + '/contents/' + f.path.split('/').map(encodeURIComponent).join('/'), { raw: true }); blob = await r.blob(); if (!blob.size) throw new Error('empty'); }
+    if (here) { const r = await this.raw(f); blob = await r.blob(); if (!blob.size) throw new Error('empty'); }
     const oldIns = (b.ins || []).slice().sort((a, b) => a - b), newIns = x.ins.slice().sort((a, b) => a - b);
     const toOrig = o => oldIns.includes(o) ? -1 : o - oldIns.filter(p => p < o).length;
     const toNew = q => { let n = q; for (const p of newIns) if (p <= n) n++; return n; };
@@ -7307,7 +7352,7 @@ const Family = {
     const remote = this.remote && Date.now() - this.remoteAt < 600000 ? this.remote : await this.list();
     this.remote = remote; this.remoteAt = Date.now();
     const f = this.cloudFile(rec, remote); if (!f) return null;
-    const r = await this.api(this.repo() + '/contents/' + f.path.split('/').map(encodeURIComponent).join('/'), { raw: true });
+    const r = await this.raw(f);
     if (!r.ok) throw new Error('download ' + r.status);
     const total = f.size || +r.headers.get('content-length') || 0;
     let blob;
@@ -7374,6 +7419,8 @@ const Family = {
     if (!DB.ok || DB.readFail) return;
     this.syncing = true;
     try {
+      this._arm = null; // olha de novo onde ficam os livros
+      if ((await this.armazem()).drive) await this.migrarRecebidos();
       const remote = await this.list();
       const cat = await this.catalog();
       // a file that was fixed in the family library (v changed): drop the old copy so the new one comes down
@@ -7387,19 +7434,20 @@ const Family = {
       if (gone.size) { const all = await DB.all('books'); for (const b of all.filter(b => gone.has(this.safe(b.fname || '')))) for (const d of all.filter(d => d.id === b.id || d.fileOf === b.id)) { await DB.del('books', d.id); await DB.del('files', d.id); await DB.delPrefix('kv', 'pn:' + d.id + ':'); } }
       const have = new Set((await DB.all('books')).map(b => this.safe(b.fname || '')));
       if (DB.readFail) return;
-      const got = new Set(S.famGot || []);
-      const todo = remote.filter(f => !have.has(f.name) && !got.has(f.sha) && !gone.has(f.name));
+      const got = new Set(S.famGot || []), gotN = new Set(S.famGotN || []);
+      const todo = remote.filter(f => !have.has(f.name) && !got.has(f.sha) && !gotN.has(f.name) && !gone.has(f.name));
       // everything new comes down quietly and stays out of sight; then the shelf changes once, already named and with covers
       for (const f of todo) this.incoming.add(f.name);
       let k = 0;
       try {
         for (const f of todo) {
           this.progress(++k, todo.length);
-          const r = await this.api(this.repo() + '/contents/' + f.path.split('/').map(encodeURIComponent).join('/'), { raw: true });
+          const r = await this.raw(f);
+          if (!r.ok) throw new Error('download ' + r.status);
           const blob = await r.blob();
           this.importing = true;
           try { await importFiles([new File([blob], f.name)], { quiet: true }); } finally { this.importing = false; }
-          got.add(f.sha); setS('famGot', [...got]);
+          got.add(f.sha); setS('famGot', [...got]); gotN.add(f.name); setS('famGotN', [...gotN]);
         }
         if (todo.length || gone.size) await splitCollections(true);
         if (cat) await this.tag(cat, true);
