@@ -45,6 +45,9 @@ const erro = (msg, status) => json({ erro: msg }, status);
 
 let tokenCache = null; // { token, exp } (vive enquanto o Worker estiver quente)
 const okCache = new Map(); // hash da chave -> expira em
+// ids das pastas na memória do Worker: cada leitura do KV conta na cota grátis (100 mil por dia), e uma cópia grande
+// lia o KV várias vezes por arquivo (07/12/2026: a cópia da Tábula chegou a 50% da cota)
+const dirCache = new Map();
 
 export default {
   async fetch(req, env) {
@@ -175,8 +178,10 @@ async function pasta(env, partes, criar) {
   let id = env.RAIZ;
   for (let i = 0; i < partes.length; i++) {
     const chave = env.PREFIXO + partes.slice(0, i + 1).join('/');
+    const mem = dirCache.get(chave);
+    if (mem) { id = mem; continue; }
     const salvo = await env.KV.get(chave);
-    if (salvo) { id = salvo; continue; }
+    if (salvo) { dirCache.set(chave, salvo); id = salvo; continue; }
     let f = await filho(env, id, partes[i], 'pasta');
     if (!f) {
       if (!criar) return null;
@@ -185,6 +190,7 @@ async function pasta(env, partes, criar) {
     }
     // a cota grátis de gravações do KV é 1000 por dia: se acabar, a pasta funciona do mesmo jeito (só não fica guardada)
     try { await env.KV.put(chave, f.id); } catch (e) { /* segue */ }
+    dirCache.set(chave, f.id);
     id = f.id;
   }
   return id;
