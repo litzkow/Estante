@@ -11,7 +11,8 @@
     "GOOGLE_CLIENT_ID": "705061743677-umnag49vgt16vui9c0qbhikj3cmi5ioi.apps.googleusercontent.com",
     "DONO": "litzkowthiago@gmail.com",
     "REPO": "litzkow/estante-privado",
-    "RAIZ": "1TkQDkDO9lXaxR4pqMpN8S46agBDeHK2X"
+    "RAIZ": "1TkQDkDO9lXaxR4pqMpN8S46agBDeHK2X",
+    "OUTROS": "{\"litzkow/tabula\": \"114mqLrhVpDV5DWdkIcuBrAFxth2AbqoN\"}"
   },
   "keep_vars": true,
   "observability": { "enabled": true }

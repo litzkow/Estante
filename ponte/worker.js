@@ -9,8 +9,11 @@
 //   GOOGLE_CLIENT_ID   (texto)    id do cliente OAuth do projeto Estante no Google Cloud
 //   GOOGLE_CLIENT_SECRET (segredo) colado pelo Thiago, ninguém mais vê
 //   DONO               (texto)    litzkowthiago@gmail.com: só essa conta pode ligar o Drive
-//   REPO               (texto)    litzkow/estante-privado
+//   REPO               (texto)    litzkow/estante-privado (repositório padrão)
 //   RAIZ               (texto)    id da pasta do Drive onde fica a biblioteca
+//   OUTROS             (texto)    JSON {"litzkow/tabula": "<id da pasta>"}: outros apps que usam a ponte.
+//                                 O pedido diz o app no cabeçalho X-Repo; a chave tem que abrir AQUELE repositório,
+//                                 e cada app só enxerga a pasta dele.
 //   KV                 (KV)       guarda a autorização do Drive e os ids das pastas
 //
 // Rotas:
@@ -21,6 +24,8 @@
 //   GET  /arquivo/<caminho>          baixa um arquivo
 //   PUT  /arquivo/<caminho>          guarda (ou troca) um arquivo
 //   DELETE /arquivo/<caminho>        manda um arquivo para a lixeira do Drive
+//   POST /envio/<caminho>            arquivo grande (>90 MB): devolve um endereço de envio direto ao Google
+//   GET  /lista?pasta=x&tudo=1       lista também as subpastas (caminhos completos)
 
 const SCOPE = 'https://www.googleapis.com/auth/drive openid email';
 const DRIVE = 'https://www.googleapis.com/drive/v3';
@@ -30,7 +35,7 @@ const FOLDER = 'application/vnd.google-apps.folder';
 const cors = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, PUT, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Authorization, Content-Type, Range',
+  'Access-Control-Allow-Headers': 'Authorization, Content-Type, Range, X-Repo, X-Tamanho',
   'Access-Control-Expose-Headers': 'Content-Length, Content-Range, X-Md5',
   'Access-Control-Max-Age': '86400',
 };
@@ -49,8 +54,16 @@ export default {
       if (p === '/auth/start') return authStart(url, env);
       if (p === '/auth/callback') return authCallback(url, req, env);
       if (p === '/estado') return json({ drive: !!(await env.KV.get('refresh')), raiz: !!env.RAIZ });
-      if (!(await autorizado(req, env))) return erro('sem acesso', 401);
-      if (p === '/lista' && req.method === 'GET') return lista(url.searchParams.get('pasta') || 'livros', env);
+      const app = qualApp(req, env);
+      if (!app) return erro('app desconhecido', 400);
+      if (!(await autorizado(req, env, app.repo))) return erro('sem acesso', 401);
+      env = { ...env, RAIZ: app.raiz, PREFIXO: app.prefixo };
+      if (p === '/lista' && req.method === 'GET') return lista(url.searchParams.get('pasta') || 'livros', env, url.searchParams.get('tudo') === '1');
+      if (p.startsWith('/envio/') && req.method === 'POST') {
+        const caminho = decodeURIComponent(p.slice('/envio/'.length));
+        if (!caminho || caminho.includes('..')) return erro('caminho inválido', 400);
+        return envio(caminho, req, env);
+      }
       if (p.startsWith('/arquivo/')) {
         const caminho = decodeURIComponent(p.slice('/arquivo/'.length));
         if (!caminho || caminho.includes('..')) return erro('caminho inválido', 400);
@@ -65,17 +78,27 @@ export default {
   },
 };
 
+// ---------- qual app (cada um com a sua pasta) ----------
+function qualApp(req, env) {
+  const pedido = (req.headers.get('X-Repo') || '').trim().toLowerCase();
+  if (!pedido || pedido === String(env.REPO).toLowerCase()) return { repo: env.REPO, raiz: env.RAIZ, prefixo: 'dir:' };
+  let outros = {};
+  try { outros = JSON.parse(env.OUTROS || '{}'); } catch (e) { outros = {}; }
+  for (const [repo, raiz] of Object.entries(outros)) if (repo.toLowerCase() === pedido) return { repo, raiz, prefixo: 'dir:' + repo + ':' };
+  return null;
+}
+
 // ---------- quem pode usar ----------
-async function autorizado(req, env) {
+async function autorizado(req, env, repo) {
   const h = req.headers.get('Authorization') || '';
   const tok = h.replace(/^Bearer\s+/i, '').trim();
   if (!tok) return false;
-  const k = await hash(tok);
+  const k = await hash(repo + ' ' + tok);
   const ate = okCache.get(k);
   if (ate && ate > Date.now()) return true;
   const kv = await env.KV.get('ok:' + k);
   if (kv && +kv > Date.now()) { okCache.set(k, +kv); return true; }
-  const r = await fetch('https://api.github.com/repos/' + env.REPO, { headers: { Authorization: 'Bearer ' + tok, 'User-Agent': 'estante-ponte', Accept: 'application/vnd.github+json' } });
+  const r = await fetch('https://api.github.com/repos/' + repo, { headers: { Authorization: 'Bearer ' + tok, 'User-Agent': 'estante-ponte', Accept: 'application/vnd.github+json' } });
   if (!r.ok) return false;
   const exp = Date.now() + 6 * 3600e3;
   okCache.set(k, exp);
@@ -150,7 +173,7 @@ async function filho(env, pai, nome, tipo) {
 async function pasta(env, partes, criar) {
   let id = env.RAIZ;
   for (let i = 0; i < partes.length; i++) {
-    const chave = 'dir:' + partes.slice(0, i + 1).join('/');
+    const chave = env.PREFIXO + partes.slice(0, i + 1).join('/');
     const salvo = await env.KV.get(chave);
     if (salvo) { id = salvo; continue; }
     let f = await filho(env, id, partes[i], 'pasta');
@@ -167,17 +190,27 @@ async function pasta(env, partes, criar) {
 function separa(caminho) { const partes = caminho.split('/').filter(Boolean); return { dirs: partes.slice(0, -1), nome: partes[partes.length - 1] }; }
 
 // ---------- rotas ----------
-async function lista(nomePasta, env) {
+async function lista(nomePasta, env, tudo) {
   const partes = nomePasta.split('/').filter(Boolean);
   const id = await pasta(env, partes, false);
   if (!id) return json([]);
-  const out = []; let page = '';
-  do {
-    const r = await gd(env, '/files?' + new URLSearchParams({ q: `'${id}' in parents and trashed = false and mimeType != '${FOLDER}'`, fields: 'nextPageToken,files(id,name,size,md5Checksum,modifiedTime)', pageSize: '1000', ...(page ? { pageToken: page } : {}) }));
-    const j = await r.json(); if (!r.ok) throw new Error('Drive: ' + JSON.stringify(j.error || j));
-    for (const f of j.files || []) out.push({ type: 'file', name: f.name, path: partes.join('/') + '/' + f.name, size: +f.size || 0, sha: f.md5Checksum || f.id, id: f.id, modified: f.modifiedTime });
-    page = j.nextPageToken || '';
-  } while (page);
+  const out = [];
+  const fila = [[id, partes.join('/')]];
+  while (fila.length) {
+    const [pid, base] = fila.shift();
+    let page = '';
+    do {
+      const cond = `'${pid}' in parents and trashed = false` + (tudo ? '' : ` and mimeType != '${FOLDER}'`);
+      const r = await gd(env, '/files?' + new URLSearchParams({ q: cond, fields: 'nextPageToken,files(id,name,size,md5Checksum,modifiedTime,mimeType)', pageSize: '1000', ...(page ? { pageToken: page } : {}) }));
+      const j = await r.json(); if (!r.ok) throw new Error('Drive: ' + JSON.stringify(j.error || j));
+      for (const f of j.files || []) {
+        const caminho = (base ? base + '/' : '') + f.name;
+        if (f.mimeType === FOLDER) { fila.push([f.id, caminho]); continue; }
+        out.push({ type: 'file', name: f.name, path: caminho, size: +f.size || 0, sha: f.md5Checksum || f.id, id: f.id, modified: f.modifiedTime });
+      }
+      page = j.nextPageToken || '';
+    } while (page);
+  }
   return json(out);
 }
 async function baixar(caminho, req, env) {
@@ -211,6 +244,22 @@ async function guardar(caminho, req, env) {
   const j = await up.json().catch(() => ({}));
   if (!up.ok) return erro('Drive ' + up.status + ': ' + JSON.stringify(j).slice(0, 300), 502);
   return json({ ok: true, path: caminho, size: +j.size || 0, sha: j.md5Checksum || j.id, id: j.id });
+}
+// arquivo grande: a ponte abre a sessão no Drive e devolve o endereço; quem envia manda os bytes direto ao Google
+// (o Worker grátis só aceita pedidos de até 100 MB)
+async function envio(caminho, req, env) {
+  const { dirs, nome } = separa(caminho);
+  const pid = await pasta(env, dirs, true);
+  const tipo = req.headers.get('Content-Type') || 'application/octet-stream';
+  const tam = req.headers.get('X-Tamanho');
+  const velho = await filho(env, pid, nome, 'arquivo');
+  const ini = await gd(env, velho ? `${UPLOAD}/files/${velho.id}?uploadType=resumable&fields=id,name,size,md5Checksum` : `${UPLOAD}/files?uploadType=resumable&fields=id,name,size,md5Checksum`, {
+    method: velho ? 'PATCH' : 'POST',
+    headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': tipo, ...(tam ? { 'X-Upload-Content-Length': tam } : {}) },
+    body: JSON.stringify(velho ? {} : { name: nome, parents: [pid] }),
+  });
+  if (!ini.ok) return erro('Drive ' + ini.status + ': ' + (await ini.text()).slice(0, 300), 502);
+  return json({ url: ini.headers.get('Location') });
 }
 async function apagar(caminho, env) {
   const { dirs, nome } = separa(caminho);

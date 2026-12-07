@@ -7,3 +7,11 @@ Worker grátis do Cloudflare (`estante-ponte.litzkowthiago.workers.dev`) que gua
 - Custo: US$ 0 (Workers e KV no plano grátis; o Drive já é pago pelo Google One).
 
 Publicada pelo Cloudflare Workers Builds (pasta `ponte/` deste repositório).
+
+## Outros apps (desde 07/12/2026)
+A mesma ponte serve a Tábula. O pedido manda o cabeçalho `X-Repo: litzkow/tabula`; a chave precisa abrir esse
+repositório, e a Tábula só enxerga a pasta dela no Drive (04 · Apps › Tábula). A lista de apps fica na variável
+`OUTROS` do wrangler.jsonc. Sem o cabeçalho, tudo funciona como antes (Estante).
+
+Arquivo maior que 90 MB: `POST /envio/<caminho>` com `X-Tamanho: <bytes>` devolve `{url}`; mande os bytes com
+`PUT` direto nesse endereço (é do Google, sem passar pelo limite de 100 MB do Worker).
