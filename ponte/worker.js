@@ -180,7 +180,8 @@ async function filho(env, pai, nome, tipo) {
   const r = await gd(env, '/files?' + new URLSearchParams({ q: cond, fields: 'files(id,name,size,md5Checksum,mimeType)', pageSize: '10', supportsAllDrives: 'true' }));
   const j = await r.json();
   if (!r.ok) throw new Error('Drive: ' + JSON.stringify(j.error || j));
-  return (j.files || [])[0] || null;
+  // a busca do Drive não diferencia maiúsculas (Bm2.png x BM2.png): escolhe o nome exato
+  return (j.files || []).find((f) => f.name === nome) || null;
 }
 async function pasta(env, partes, criar) {
   let id = env.RAIZ;
