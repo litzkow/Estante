@@ -1,0 +1,18 @@
+// Ponte da Estante (Cloudflare Worker grátis): entrega os livros do Google Drive para o app.
+// Publicado sozinho pelo Cloudflare a cada mudança nesta pasta.
+// O segredo GOOGLE_CLIENT_SECRET fica só no painel do Cloudflare (nunca aqui).
+{
+  "name": "estante-ponte",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "kv_namespaces": [{ "binding": "KV", "id": "e7c738511cbd481e970ad5113218cdb9" }],
+  "vars": {
+    "GOOGLE_CLIENT_ID": "705061743677-umnag49vgt16vui9c0qbhikj3cmi5ioi.apps.googleusercontent.com",
+    "DONO": "litzkowthiago@gmail.com",
+    "REPO": "litzkow/estante-privado",
+    "RAIZ": "1TkQDkDO9lXaxR4pqMpN8S46agBDeHK2X"
+  },
+  "keep_vars": true,
+  "observability": { "enabled": true }
+}
