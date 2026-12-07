@@ -25,7 +25,8 @@
 //   PUT  /arquivo/<caminho>          guarda (ou troca) um arquivo
 //   DELETE /arquivo/<caminho>        manda um arquivo para a lixeira do Drive
 //   POST /envio/<caminho>            arquivo grande (>90 MB): devolve um endereço de envio direto ao Google
-//   GET  /lista?pasta=x&tudo=1       lista também as subpastas (caminhos completos)
+//   GET  /lista?pasta=x&tudo=1       lista também as subpastas (type 'dir'); quem pede desce nelas uma a uma
+//                                    (o Worker grátis só pode fazer 50 pedidos ao Google por vez)
 
 const SCOPE = 'https://www.googleapis.com/auth/drive openid email';
 const DRIVE = 'https://www.googleapis.com/drive/v3';
@@ -182,7 +183,8 @@ async function pasta(env, partes, criar) {
       const r = await gd(env, '/files?fields=id', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: partes[i], mimeType: FOLDER, parents: [id] }) });
       f = await r.json(); if (!r.ok) throw new Error('Drive: ' + JSON.stringify(f.error || f));
     }
-    await env.KV.put(chave, f.id);
+    // a cota grátis de gravações do KV é 1000 por dia: se acabar, a pasta funciona do mesmo jeito (só não fica guardada)
+    try { await env.KV.put(chave, f.id); } catch (e) { /* segue */ }
     id = f.id;
   }
   return id;
@@ -194,23 +196,18 @@ async function lista(nomePasta, env, tudo) {
   const partes = nomePasta.split('/').filter(Boolean);
   const id = await pasta(env, partes, false);
   if (!id) return json([]);
-  const out = [];
-  const fila = [[id, partes.join('/')]];
-  while (fila.length) {
-    const [pid, base] = fila.shift();
-    let page = '';
-    do {
-      const cond = `'${pid}' in parents and trashed = false` + (tudo ? '' : ` and mimeType != '${FOLDER}'`);
-      const r = await gd(env, '/files?' + new URLSearchParams({ q: cond, fields: 'nextPageToken,files(id,name,size,md5Checksum,modifiedTime,mimeType)', pageSize: '1000', ...(page ? { pageToken: page } : {}) }));
-      const j = await r.json(); if (!r.ok) throw new Error('Drive: ' + JSON.stringify(j.error || j));
-      for (const f of j.files || []) {
-        const caminho = (base ? base + '/' : '') + f.name;
-        if (f.mimeType === FOLDER) { fila.push([f.id, caminho]); continue; }
-        out.push({ type: 'file', name: f.name, path: caminho, size: +f.size || 0, sha: f.md5Checksum || f.id, id: f.id, modified: f.modifiedTime });
-      }
-      page = j.nextPageToken || '';
-    } while (page);
-  }
+  const out = []; let page = '';
+  do {
+    const cond = `'${id}' in parents and trashed = false` + (tudo ? '' : ` and mimeType != '${FOLDER}'`);
+    const r = await gd(env, '/files?' + new URLSearchParams({ q: cond, fields: 'nextPageToken,files(id,name,size,md5Checksum,modifiedTime,mimeType)', pageSize: '1000', ...(page ? { pageToken: page } : {}) }));
+    const j = await r.json(); if (!r.ok) throw new Error('Drive: ' + JSON.stringify(j.error || j));
+    for (const f of j.files || []) {
+      const caminho = partes.join('/') + '/' + f.name;
+      if (f.mimeType === FOLDER) out.push({ type: 'dir', name: f.name, path: caminho, id: f.id });
+      else out.push({ type: 'file', name: f.name, path: caminho, size: +f.size || 0, sha: f.md5Checksum || f.id, id: f.id, modified: f.modifiedTime });
+    }
+    page = j.nextPageToken || '';
+  } while (page);
   return json(out);
 }
 async function baixar(caminho, req, env) {

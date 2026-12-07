@@ -13,5 +13,8 @@ A mesma ponte serve a Tábula. O pedido manda o cabeçalho `X-Repo: litzkow/tabu
 repositório, e a Tábula só enxerga a pasta dela no Drive (04 · Apps › Tábula). A lista de apps fica na variável
 `OUTROS` do wrangler.jsonc. Sem o cabeçalho, tudo funciona como antes (Estante).
 
+Listar com subpastas: `GET /lista?pasta=x&tudo=1` devolve arquivos e pastas (type `dir`) de UMA pasta; quem pede desce
+nas subpastas (o Worker grátis só pode fazer 50 pedidos ao Google por vez).
+
 Arquivo maior que 90 MB: `POST /envio/<caminho>` com `X-Tamanho: <bytes>` devolve `{url}`; mande os bytes com
 `PUT` direto nesse endereço (é do Google, sem passar pelo limite de 100 MB do Worker).
