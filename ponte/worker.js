@@ -66,12 +66,12 @@ export default {
       if (p === '/lista' && req.method === 'GET') return lista(url.searchParams.get('pasta') || 'livros', env, url.searchParams.get('tudo') === '1');
       if (p.startsWith('/envio/') && req.method === 'POST') {
         const caminho = decodeURIComponent(p.slice('/envio/'.length));
-        if (!caminho || caminho.includes('..')) return erro('caminho inválido', 400);
+        if (!caminhoOk(caminho)) return erro('caminho inválido', 400);
         return envio(caminho, req, env);
       }
       if (p.startsWith('/arquivo/')) {
         const caminho = decodeURIComponent(p.slice('/arquivo/'.length));
-        if (!caminho || caminho.includes('..')) return erro('caminho inválido', 400);
+        if (!caminhoOk(caminho)) return erro('caminho inválido', 400);
         if (req.method === 'GET') return baixar(caminho, req, env);
         if (req.method === 'PUT') return guardar(caminho, req, env);
         if (req.method === 'DELETE') return apagar(caminho, env);
@@ -82,6 +82,9 @@ export default {
     }
   },
 };
+
+// só recusa pedaço '..' ou '.' (um nome como 'Stage-1..png' é válido)
+function caminhoOk(c) { return !!c && !c.split('/').some((p) => p === '..' || p === '.'); }
 
 // ---------- KV: se a cota grátis do dia acabar, a ponte segue funcionando (só sem guardar atalhos) ----------
 async function kvGet(env, k, tipo) { try { return await env.KV.get(k, tipo); } catch (e) { return null; } }
