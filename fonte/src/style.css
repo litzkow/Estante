@@ -651,3 +651,12 @@ html.sheet-open,html.sheet-open body{background:var(--card) !important}
 .ro-th img{width:100%;height:100%;object-fit:cover;display:block}
 .ro-next{flex:none;font-size:11.5px;font-weight:700;color:var(--accent);text-transform:uppercase;letter-spacing:.04em}
 .ro-h{font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;padding:16px 2px 4px}
+/* iPhone Duo (17/dez/2026): fechado e instalado na tela de início, a câmera e o relógio ficam numa coluna à direita
+   (--sr). Os botões que flutuam no livro ficam fora dela, e a barra de áudio fica centrada no espaço que sobra. */
+#b-listen{right:calc(var(--sr) + 16px)}
+#tts-bar{left:calc(50% + (var(--sl) - var(--sr)) / 2);width:min(440px,calc(100% - 20px - var(--sl) - var(--sr)))}
+.tour{padding:max(16px,var(--st)) max(16px,var(--sr)) max(16px,var(--sb)) max(16px,var(--sl))}
+.tw-card{max-height:100%;overflow-y:auto}
+.backdrop{padding-left:var(--sl);padding-right:var(--sr)}
+.sheet{max-height:88dvh}
+@media (max-height:480px){.tw-card{padding:14px 18px 12px;border-radius:22px}}
