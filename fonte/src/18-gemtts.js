@@ -11,6 +11,7 @@ const FEMALE_NAMES = new Set(('hannah grace sabrina allie summer brenna demi tay
   'hermione luna ginny mikasa elizabeth bella alice clara beatriz helena mariana camila larissa karina paula amanda').split(' '));
 const GemTTS = {
   MODEL: 'gemini-3.8-flash-tts',
+  EAR: 'gemini-flash-lite-latest', // listens to the end of each passage
   VER: 'n2', // narrador único, sem mexer na altura da voz (01/12/2026)
   // Google's price for this model (per 1M tokens): promo until 31 Dec 2026, doubles on 1 Jan 2027. Audio = 25 tokens per second.
   price() { return Date.now() < Date.UTC(2027, 0, 1) ? { in: 0.5, out: 9 } : { in: 1, out: 18 }; },
@@ -116,6 +117,17 @@ const GemTTS = {
       else VLog.add('tom ' + Math.round(m) + ' Hz, longe do livro (' + Math.round(ref) + ' Hz): pedindo de novo');
     }
     f = best.f; rate = best.rate;
+    // the voice sometimes goes on talking after the text is over (once, 13 s of made-up chat in English): what isn't in the book is cut off
+    const tl = await this.trimTail(f, rate, text, urgent);
+    if (tl.f) f = tl.f;
+    else if (tl.bad) { // could not find where to cut: asked for again, once
+      VLog.add('sobra no fim sem ponto de corte: pedindo de novo');
+      try {
+        const r2 = await this.ask(body, text); usd += r2.usd;
+        const g2 = this.squeeze(r2.f, r2.rate), t2 = await this.trimTail(g2, r2.rate, text, urgent);
+        if (!t2.bad) { f = t2.f || g2; rate = r2.rate; best.m = 0; }
+      } catch (e) { VLog.add('sobra no fim: ' + (e && e.message)); }
+    }
     const bad = this.noise(f, rate);
     if (bad.length) this.mute(f, rate, bad);
     if (best.m) { if (Math.abs(12 * Math.log2(best.m / (this.refPitch(voice) || best.m))) <= 1.5) this.notePitch(voice, best.m, best.dur); VLog.add('tom ' + Math.round(best.m) + ' Hz (livro ' + Math.round(this.refPitch(voice) || best.m) + ' Hz)'); }
@@ -127,6 +139,53 @@ const GemTTS = {
     this.report();
     if (S.gemNotify && Date.now() - (this.lastCheck || 0) > 5 * 60000) { this.lastCheck = Date.now(); setTimeout(() => this.checkFamily(), 2000); }
     return blob;
+  },
+  // ---------- words that are not in the book ----------
+  words(x) { return String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter(Boolean); },
+  // the silence (0.2 s or more) that starts closest to a given second, up to 3 s away
+  gapNear(f, rate, sec) {
+    const fl = Math.round(rate * 0.02), nf = Math.floor(f.length / fl); let best = -1, bd = 3, st = -1;
+    for (let k = Math.max(0, Math.floor((sec - 4) / 0.02)); k <= Math.min(nf, Math.ceil((sec + 5) / 0.02)); k++) {
+      let q = false; if (k < nf) { let sq = 0; for (let i = k * fl; i < (k + 1) * fl; i++) sq += f[i] * f[i]; q = Math.sqrt(sq / fl) < 0.012; }
+      if (q && st < 0) st = k;
+      if (!q && st >= 0) { if (k - st >= 10) { const d = Math.abs(st * 0.02 - sec); if (d < bd) { bd = d; best = st * 0.02; } } st = -1; }
+    }
+    return best;
+  },
+  // listens to the last 30 s (a cheap text model, a fraction of a cent) and says what was spoken after the passage's last words
+  async hearTail(f, rate, text, ms) {
+    const st = Math.max(1, Math.round(rate / 12000)), from = Math.max(0, f.length - Math.round(rate * 30)), n = Math.floor((f.length - from) / st), x = new Float32Array(n);
+    for (let i = 0; i < n; i++) { let a = 0; for (let j = 0; j < st; j++) a += f[from + i * st + j]; x[i] = a / st; }
+    const u8 = new Uint8Array(await wavBlob(x, Math.round(rate / st)).arrayBuffer()); let b = ''; for (let i = 0; i < u8.length; i += 32768) b += String.fromCharCode.apply(null, u8.subarray(i, i + 32768));
+    const end = text.trim().slice(-160);
+    const ask = 'This audio is the end of an audiobook passage. The passage must finish with exactly these words: «' + end + '». ' +
+      'Listen until the very end of the audio. Return JSON: "fim" = the second (number, from the start of this audio) when the last of those words finishes being spoken; ' +
+      '"sobra" = every word spoken AFTER that, transcribed in the language spoken, or "" when nothing else is spoken; "completo" = true when those final words were really spoken.';
+    const ac = new AbortController(), tm = setTimeout(() => ac.abort(), ms);
+    try {
+      const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + this.EAR + ':generateContent', { method: 'POST', signal: ac.signal, headers: { 'Content-Type': 'application/json', 'x-goog-api-key': S.gemKey },
+        body: JSON.stringify({ contents: [{ role: 'user', parts: [{ inlineData: { mimeType: 'audio/wav', data: btoa(b) } }, { text: ask }] }], generationConfig: { temperature: 0, responseMimeType: 'application/json' } }) });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const j = await r.json(); this.addText(j.usageMetadata);
+      const o = JSON.parse(((((j.candidates || [])[0] || {}).content || {}).parts || []).filter(p => !p.thought).map(p => p.text || '').join(''));
+      return { fim: from / rate + (+o.fim || 0), sobra: String(o.sobra || ''), completo: o.completo !== false };
+    } finally { clearTimeout(tm); }
+  },
+  // → {} fine · { f } cut · { bad: true } there is extra speech and no safe place to cut. Never stops the reading when the check itself fails.
+  async trimTail(f, rate, text, urgent) {
+    const extra = h => { const w = this.words(h.sobra), known = new Set(this.words(text.slice(-400))); return w.length >= 3 && w.filter(x => !known.has(x)).length / w.length > 0.5; };
+    try {
+      const h = await this.hearTail(f, rate, text, urgent ? 5000 : 15000);
+      if (!extra(h)) return {};
+      const at = h.completo ? this.gapNear(f, rate, h.fim) : -1;
+      if (at > 0) {
+        const g = f.slice(0, Math.min(f.length, Math.round((at + 0.4) * rate))), fade = Math.round(rate * 0.05);
+        for (let i = 0; i < fade; i++) g[g.length - 1 - i] *= i / fade;
+        const h2 = await this.hearTail(g, rate, text, urgent ? 5000 : 15000); // heard again: the cut must keep the last words and nothing else
+        if (h2.completo && !extra(h2)) { VLog.add('sobra cortada no fim (' + ((f.length - g.length) / rate).toFixed(1) + ' s): ' + h.sobra.slice(0, 60)); return { f: g }; }
+      }
+      return { bad: true };
+    } catch (e) { VLog.add('conferência do fim não feita: ' + (e && e.message)); return {}; }
   },
   async ask(body, text) {
     let j = null;
