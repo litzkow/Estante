@@ -102,6 +102,7 @@ const Book = {
       // the headphones only show up when this book (in this language) has a ready audiobook
       $('#b-tts').classList.add('hide');
       AudioBook.voices(rec).then(vs => { if (this.rec === rec) $('#b-tts').classList.toggle('hide', !vs.some(v => v.chapters.length)); }).catch(() => { });
+      NeuralPlayer.warmReady(rec);
       // volumes of a series learn their language and their place, so the other edition pairs with them
       if (rec.series && rec.snum && (!rec.work || !rec.lang)) { rec.lang = rec.lang || (this.data.lang || '').slice(0, 2); rec.work = rec.work || 'serie:' + seriesKey(rec.series) + '#' + rec.snum; await DB.put('books', rec.id, rec); Lib.books = Lib.books.map(b => b.id === rec.id ? rec : b); }
       this.sib = Lib.sibling(rec);

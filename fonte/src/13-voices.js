@@ -151,6 +151,13 @@ onmessage = e => {
   },
 };
 /* plays passages one after another, generating ahead and caching on the device */
+// passages found with speech that is not in the book: the copy on the phone is thrown away once (the fixed one comes from the family library)
+const BAD_PASSAGES = ['au:gemini:-1071728039'];
+async function dropBadPassages() {
+  if (S.badDrop === BAD_PASSAGES.join()) return;
+  for (const k of BAD_PASSAGES) await DB.del('kv', k);
+  setS('badDrop', BAD_PASSAGES.join()); VLog.add('trecho com defeito apagado do celular');
+}
 const NeuralPlayer = {
   audio: null, chunks: [], k: 0, ahead: new Map(), urls: [], token: 0, busy: false, behind: 0,
   init() {
@@ -238,6 +245,7 @@ const NeuralPlayer = {
     } finally { this.filling = false; }
   },
   async prepChapter(rec, ch) {
+    if (String(this.voice || '').startsWith('a:') || (await AudioBook.voices(rec).catch(() => [])).some(v => v.chapters.includes(ch))) return; // ready audio: nothing to narrate (or pay)
     if (!Book.data || ch >= Book.data.count || Book.rec !== rec) return;
     const done = 'chprep:' + AudioBook.key(rec) + '|' + ch + '|' + (this.voice || '') + '|' + GemTTS.voiceNow(); if (this.prepped && this.prepped.has(done)) return;
     if (Trans.mode(rec) !== 'orig') { Trans.ahead(rec, ch); const pend = Trans.pending.get(Trans.key(rec, ch)); if (pend) await pend; }
@@ -271,6 +279,7 @@ const NeuralPlayer = {
   },
   // AI voice: the version of the narrator's instructions is part of the key, so a new version makes every passage again
   key(c, voice) {
+    if (String(voice || '').startsWith('a:')) voice = 'g:auto'; // (a ready audiobook has no live passages: never a second, paid copy under its name)
     // (automatic voice: the book's own voice is part of the key, so a book never mixes passages made by two voices)
     if (voice === 'g:auto' && Voices.engine() === 'gemini' && !GemTTS.twoPov()) voice = 'g:' + GemTTS.autoVoice();
     let h = 0; const s = voice + '|' + (Voices.engine() === 'gemini' ? GemTTS.VER + '|' : '') + c.t; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return 'au:' + Voices.engine() + ':' + h; },
@@ -389,7 +398,10 @@ const NeuralPlayer = {
     }
     await this.start(tok);
   },
+  // a ready audiobook is chosen but its chapter is still downloading (nothing plays yet)
+  abWaiting() { return !this.ab && String(this.voice || '').startsWith('a:'); },
   async start(tok) {
+    if (this.abWaiting()) { VLog.add('narração pronta ainda baixando: voz ao vivo não entra'); return; }
     for (const j of [...this.ahead.keys()]) if (j < this.k) this.ahead.delete(j);
     let c = this.chunks[this.k];
     // no passage here but the chapter has text: the passages are rebuilt instead of skipping the whole chapter
@@ -493,8 +505,24 @@ const NeuralPlayer = {
     this.meta();
   },
   // ---------- narrated audiobook ----------
+  // a book you have been listening to: its chapter's ready audio starts downloading as soon as the book opens, so Play starts right away
+  warmReady(rec) {
+    setTimeout(async () => {
+      try {
+        if (Book.rec !== rec || TTS.playing || !['neural', 'gemini'].includes(Voices.engine())) return;
+        const kk = AudioBook.key(rec); let heard = false;
+        for (let i = 0; i < localStorage.length && !heard; i++) { const n = localStorage.key(i) || ''; heard = n.startsWith('livepos:' + kk + '|') || n.startsWith('abpos:' + kk + '|'); }
+        if (!heard) return;
+        const lang = TTS.lang(), v = Voices.current(lang, await Voices.list(lang)), ch = Book.ch;
+        if (!v || !v.id.startsWith('a:') || Book.rec !== rec || !(await AudioBook.has(rec, v.id, ch))) return;
+        await AudioBook.chapter(rec, v.id.slice(2), ch);
+      } catch (e) { }
+    }, 2500);
+  },
   async abPlay(fromSeg, voice) {
-    this.init(); const tok = ++this.token; this.voice = voice; this.ab = null; this.abPhase = 'main';
+    this.init(); const tok = ++this.token; this.voice = voice; this.ab = null; this.abPhase = 'main'; this.handoff = 0; this.tailSec = 0; this.abJump = 0;
+    try { this.audio.ontimeupdate = null; } catch (e) { }
+    VLog.add('narração pronta: capítulo ' + Book.ch + ', frase ' + fromSeg);
     if (this.long) { URL.revokeObjectURL(this.long.url); this.long = null; }
     const rec = Book.rec, ch = Book.ch;
     if (!(await AudioBook.has(rec, voice, ch))) {
@@ -530,6 +558,8 @@ const NeuralPlayer = {
     const a = this.audio; a.ontimeupdate = null; this.silent = false; a.src = m.url; a.playbackRate = S.ttsRate || 1;
     let st = 0; if (this.ab.sync && fromSeg > 0) { const x = m.times.find(x => x[1] >= fromSeg); if (x) st = x[0]; }
     if (m.volta) st = m.volta; // continue 15 s before where you stopped (a short recap)
+    if (this.abJump) { st = clamp(st + this.abJump, 0, Math.max(0, (m.dur || 1e9) - 1)); this.abJump = 0; } // the jumps asked for while it was downloading
+    VLog.add('narração pronta tocando em ' + Math.round(st) + ' s');
     this.posAt = 0;
     try {
       if (st) { await new Promise(r => { if (a.readyState >= 1) r(); else a.addEventListener('loadedmetadata', r, { once: true }); }); a.currentTime = st; }
@@ -551,6 +581,7 @@ const NeuralPlayer = {
     if (si !== TTS.i) { TTS.i = si; if (document.visibilityState === 'visible') TTS.follow(); }
   },
   next() {
+    if (this.abWaiting()) return;
     if (this.ab && this.abPhase === 'inicio') return this.abMain(0, this.token);
     if (this.ab && this.abPhase === 'main') AudioBook.clearPos(Book.rec, this.voice, this.ab.ch);
     if (this.ab && this.abPhase === 'main' && this.ab.fim && S.abMusic !== false) { this.abPhase = 'fim'; const a = this.audio; a.ontimeupdate = null; this.silent = false; a.src = this.ab.fim; a.playbackRate = 1; a.play().catch(() => { }); return; }
@@ -563,6 +594,7 @@ const NeuralPlayer = {
   // does it move to the one before or after (landing at the right second), with this one paused meanwhile so it never keeps
   // talking and jumps minutes later. (It used to skip a whole passage, up to 3½ minutes, and wait for it to load.)
   seekSec(sec) {
+    if (this.abWaiting()) { this.abJump = (this.abJump || 0) + sec; VLog.add('pulo de ' + sec + ' s guardado: a narração pronta está baixando'); return; }
     const a = this.audio; if (!a || this.ab || !this.chunks.length) return this.seek(sec > 0 ? 1 : -1);
     if (this.loadingNow || this.handoff || (this.seeking && Date.now() - this.seeking < 15000)) return; // (still moving to another passage: one press at a time)
     const end = Math.max(0, (a.duration || 0) - (this.tailSec || 0)), t = (a.currentTime || 0) + sec;
@@ -576,6 +608,7 @@ const NeuralPlayer = {
     if (TTS.playing) this.start(++this.token); else { const c = this.chunks[this.k]; if (c) { TTS.i = c.first; TTS.follow(c); } }
   },
   seek(d) {
+    if (this.abWaiting()) { this.abJump = (this.abJump || 0) + d * 15; return; }
     if (this.ab && this.abPhase !== 'main') { if (d > 0) this.next(); return; } // skip the music
     if (this.ab) { const a = this.audio; a.currentTime = clamp(a.currentTime + d * 15, 0, Math.max(0, (a.duration || this.ab.dur || 0) - 0.5)); return; }
     this.k = clamp(this.k + d, 0, Math.max(0, this.chunks.length - 1)); if (this.long && this.k < this.long.from) { this.long = null; this.audio.ontimeupdate = null; } if (TTS.playing) this.start(++this.token); else { const c = this.chunks[this.k]; if (c) { TTS.i = c.first; TTS.follow(c); } } },
@@ -583,6 +616,7 @@ const NeuralPlayer = {
   livePosKey() { const r = Book.rec; return r ? 'livepos:' + AudioBook.key(r) + '|' + Book.ch : ''; },
   livePos() { try { return JSON.parse(localStorage.getItem(this.livePosKey()) || 'null'); } catch (e) { return null; } },
   saveLive(c) {
+    if (this.abWaiting()) return;
     const a = this.audio; if (!a || !c || this.ab || this.long || !this.voice || !(a.currentTime > 0)) return;
     const seg = TTS.segs[TTS.i] || TTS.segs[c.first];
     try { localStorage.setItem(this.livePosKey(), JSON.stringify({ k: this.key(c, this.voice), t: this.handoff ? 0.01 : Math.round(a.currentTime * 10) / 10, s: seg ? seg.s : null, at: Date.now() })); } catch (e) { }
@@ -609,7 +643,7 @@ const NeuralPlayer = {
     if (si !== TTS.i) { TTS.i = si; if (document.visibilityState === 'visible') TTS.follow(); }
   },
   pause() { this.token++; if (this.audio) this.audio.pause(); if (!this.ab) this.saveLive(this.chunks[this.k]); if (this.ab && this.abPhase === 'main' && this.audio.currentTime > 1) AudioBook.savePos(Book.rec, this.voice, this.ab.ch, this.audio.currentTime, Book.curOff || 0); },
-  resume() { if (this.handoff) return false; if (this.long && this.audio.src !== this.long.url) return false; if (this.audio && this.audio.src && this.audio.currentTime > 0 && !this.audio.ended) { this.audio.play().catch(() => { }); this.meta(); return true; } return false; },
+  resume() { if (this.handoff || this.abWaiting()) return false; if (this.long && this.audio.src !== this.long.url) return false; if (this.audio && this.audio.src && this.audio.currentTime > 0 && !this.audio.ended) { this.audio.play().catch(() => { }); this.meta(); return true; } return false; },
   stop() { this.token++; this.handoff = 0; this.tailSec = 0; this.ab = null; this.abPhase = 'main'; if (this.audio) { this.audio.pause(); this.audio.ontimeupdate = null; this.audio.removeAttribute('src'); } this.ahead.clear(); if (this.long) { URL.revokeObjectURL(this.long.url); this.long = null; } },
   rate(r) { if (this.audio) this.audio.playbackRate = r; },
   meta() {

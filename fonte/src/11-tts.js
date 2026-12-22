@@ -139,6 +139,7 @@ const TTS = {
     const tv = $('#tts-bar .tvoice'); if (!tv) return;
     if (pc == null) { this.loadTxt = ''; this.ui(); return; }
     this.loadTxt = tv.textContent = pc === -1 ? t('vozWarm') : pc >= 0 && pc < 100 && pc !== 0 ? t(kind === 'ab' ? 'abDownloading' : 'ttsDownloading', { n: pc }) : t('ttsPreparing');
+    this.tick();
   },
   fail(e) {
     this.pause(); this.loading(null);
@@ -313,6 +314,7 @@ const TTS = {
       bar.querySelector('.mp-prog').style.width = c && c.dur ? (100 * c.cur / c.dur).toFixed(2) + '%' : '0';
     }
     const fp = this.fp; if (!fp || !fp.classList.contains('on')) return;
+    const kick = fp.querySelector('.fp-kick'), kt = this.loadTxt || t('fpNow'); if (kick.textContent !== kt) kick.textContent = kt; // (downloading or preparing: said here too)
     const r = fp.querySelector('.fp-range'), sc = fp.querySelector('.fp-scrub');
     sc.style.visibility = c ? '' : 'hidden';
     if (c && !this.dragging) {

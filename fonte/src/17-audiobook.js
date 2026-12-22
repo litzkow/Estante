@@ -63,7 +63,8 @@ const AudioBook = {
       if (!r.ok) throw new Error('HTTP ' + r.status);
       if (asJson) return r.json();
       // read in pieces to show how much is left
-      const total = +r.headers.get('content-length') || 0, parts = []; let got = 0;
+      const total = +r.headers.get('content-length') || Math.round((+ver || 0) * 6000), // (GitHub doesn't always say the size: 48 kbps = 6000 bytes a second)
+         parts = []; let got = 0;
       if (r.body && r.body.getReader) {
         const rd = r.body.getReader();
         for (;;) { const { done, value } = await rd.read(); if (done) break; parts.push(value); got += value.length; if (total && onProg) onProg(Math.min(99, Math.floor(got * 100 / total))); }

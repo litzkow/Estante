@@ -114,6 +114,7 @@ const App = {
     $$('[data-ic]').forEach(e => e.prepend(icon(e.dataset.ic)));
     await DB.open();
     await loadSettings();
+    dropBadPassages().catch(() => { });
     applyTheme(); applyComfort(); applyI18n();
     Comic.init(); Book.init(); PdfBook.init(); TTS.init();
     await Lib.loadSeriesCovers().catch(() => { });
