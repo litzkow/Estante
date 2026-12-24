@@ -674,3 +674,29 @@ html.sheet-open,html.sheet-open body{background:var(--card) !important}
   .fp-tools{padding-top:0;align-self:end}
   .fp-tool{padding:4px 2px}
 }
+
+/* ---------- o menu na coluna do relógio do iPhone Duo (24/dez/2026) ----------
+   lado.js mede a coluna e marca o <html> (data-lado, --col, --col-x, --tela). Na biblioteca, Adicionar, Buscar, Ordenar e
+   Ajustes descem pela coluna; no livro, no PDF e na HQ, os botões de cima também, e o título fica na faixa do alto. */
+:root{--col-top:162px}
+@media (orientation:landscape){:root{--col-top:110px}}
+html[data-lado="dir"]{--sr:var(--col)}
+html[data-lado="esq"]{--sl:var(--col)}
+html[data-lado] .lib-wrap{padding-bottom:calc(var(--sb) + 30px)}
+html[data-lado] #v-lib .lib-top .icon,html[data-lado] .fab{--v:0;position:fixed;z-index:7;left:calc(var(--col-x) + (var(--col) - 52px)/2);right:auto;bottom:auto;top:calc(var(--tela) - 24px - 52px - var(--v)*64px);width:52px;height:52px;border-radius:17px;background:rgba(127,127,127,.16)}
+html[data-lado] .fab{--v:3;padding:0;justify-content:center;background:var(--accent)}
+html[data-lado] .fab [data-t]{display:none}
+html[data-lado] #v-lib #l-search{--v:2}
+html[data-lado] #v-lib #l-sort{--v:1}
+html[data-lado] .r-top{top:var(--col-top);left:var(--col-x);right:auto;width:var(--col);height:calc(var(--tela) - var(--col-top) - 14px);padding:0;flex-direction:column;justify-content:flex-end;gap:2px;background:none;border:0;-webkit-backdrop-filter:none;backdrop-filter:none}
+html[data-lado] .r-top .icon{width:60px;height:auto;flex:0 1 54px;min-height:0;border-radius:16px}
+html[data-lado] .r-top .pill{flex:0 1 34px;min-height:0}
+html[data-lado] .r-top .r-back{margin-bottom:auto;background:rgba(127,127,127,.16)}
+html[data-lado] .r-title{position:absolute;flex:none;top:calc(-1*var(--col-top));left:calc(-1*var(--col-x));width:var(--col-x);height:50px;display:flex;flex-direction:column;justify-content:center;line-height:1.25;padding:0 16px;background:var(--bar);border-bottom:1px solid var(--line)}
+html[data-lado="esq"] .r-title{left:var(--col);width:calc(100vw - var(--col))}
+html[data-lado="dir"] .reader.ui-off .r-top{transform:translateX(30%)}
+html[data-lado="esq"] .reader.ui-off .r-top{transform:translateX(-30%)}
+html[data-lado="dir"] .r-bot{right:var(--sr);padding-right:16px}
+html[data-lado="esq"] .r-bot{left:var(--sl);padding-left:16px}
+html[data-lado] #c-stage,html[data-lado] #p-scroll{right:var(--sr);left:var(--sl)}
+html[data-lado] [data-lado-toque]{opacity:.55}

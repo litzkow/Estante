@@ -11,9 +11,9 @@
   <div class="lib-wrap">
     <header class="lib-top">
       <div class="brand"><span class="dot"></span><span data-t="appName">Estante</span></div>
-      <button class="icon" id="l-search" data-ic="search" data-tl="search"></button>
-      <button class="icon" id="l-sort" data-ic="sort" data-tl="sort"></button>
-      <button class="icon" id="l-set" data-ic="sliders" data-tl="settings"></button>
+      <button class="icon" data-lado-menu id="l-search" data-ic="search" data-tl="search"></button>
+      <button class="icon" data-lado-menu id="l-sort" data-ic="sort" data-tl="sort"></button>
+      <button class="icon" data-lado-menu id="l-set" data-ic="sliders" data-tl="settings"></button>
     </header>
     <div class="greet" id="l-greet"></div>
     <div id="l-today"></div>
@@ -26,14 +26,14 @@
     <div id="l-ghosts"></div>
     <div id="l-empty" class="empty hide"></div>
   </div>
-  <button class="fab" id="l-add"><span data-ic="plus"></span><span data-t="add">Adicionar</span></button>
+  <button class="fab" data-lado-menu id="l-add"><span data-ic="plus"></span><span data-t="add">Adicionar</span></button>
   <input type="file" id="l-file" multiple hidden accept=".cbz,.cbr,.zip,.pdf,.epub,.txt,.text,image/*,application/pdf,application/epub+zip,application/zip,application/x-cbz,text/plain">
   <div class="drop" id="l-drop" data-t="dropHere">Solte os arquivos aqui</div>
 </section>
 
 <section id="v-comic" class="view reader dark-chrome">
   <div id="c-stage"><div id="c-zoom"><div id="c-cam"></div><div id="c-spot"></div></div><div id="c-load" class="hide"><div class="spin"></div></div></div>
-  <header class="r-top">
+  <header class="r-top" data-lado-menu>
     <button class="icon r-back" data-ic="back" data-tl="back"></button>
     <div class="r-title" id="c-title"></div>
     <button class="icon" id="c-bmk" data-ic="bookmark" data-tl="bookmark"></button>
@@ -59,7 +59,7 @@
   <div id="b-foot" class="b-meta"><span id="b-f1"></span><span id="b-f2"></span></div>
   <div id="tts-bar"><button class="mp-main"><span class="mp-cover"></span><span class="mp-txt"><b class="mp-t"></b><span class="tvoice"></span></span></button><button class="icon tback mp-30"></button><button class="tplay"></button><button class="icon tx" data-ic="x"></button><i class="mp-prog"></i></div>
   <button id="b-listen" data-ic="headphones"></button>
-  <header class="r-top">
+  <header class="r-top" data-lado-menu>
     <button class="icon r-back" data-ic="back" data-tl="back"></button>
     <div class="r-title" id="b-title"></div>
     <button class="pill hide" id="b-lang"></button>
@@ -78,7 +78,7 @@
 
 <section id="v-pdf" class="view reader">
   <div id="p-scroll"><div id="p-pages"></div></div>
-  <header class="r-top">
+  <header class="r-top" data-lado-menu>
     <button class="icon r-back" data-ic="back" data-tl="back"></button>
     <div class="r-title" id="p-title"></div>
     <button class="icon" id="p-ai" data-ic="sparkle" data-tl="aiTools"></button>

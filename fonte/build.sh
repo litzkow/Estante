@@ -23,6 +23,10 @@ cat <<'H'
 H
 cat src/style.css
 echo '</style>'
+# o menu na coluna do relógio do iPhone Duo
+echo '<script data-tampas=".backdrop,.tour,#fp,#splash,#ttsdark,#busy">'
+cat src/lado.js
+echo '</script>'
 echo '<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>'
 echo '</head>'
 echo '<body class="t-escuro">'
