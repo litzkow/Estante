@@ -16,3 +16,7 @@ Ele não precisa pedir: qualquer tela nova, botão novo ou mudança tem que ser 
 
 Como conferir: fotografar a tela em cada tamanho (Playwright; para a coluna da câmera, CDP `Emulation.setSafeAreaInsetsOverride` com right: 84) e olhar as fotos. Nada pode rolar para o lado, sair da caixa, ficar cortado ou embaixo da câmera. Deitado e baixo (altura ≤ 480), o conteúdo principal vai para um lado e os botões para o outro, sem precisar rolar. Os ajustes seguem o tamanho da tela, nunca o modelo do aparelho.
 Ao contar ao Thiago o que foi feito, dizer em uma linha que foi conferido também no Duo.
+
+## O index.html é montado a partir de fonte/src (nunca mexer só no index.html)
+Todo conserto entra em `fonte/src/` e o `index.html` é montado de novo com `fonte/build.sh`. Em 07/12/2026 a busca dos livros no Google Drive foi posta só no `index.html`, e a atualização seguinte a apagou: os livros davam "Arquivo não encontrado".
+Antes de publicar, conferir que `grep -c armazem index.html` não dá 0 (os livros ficam no Drive, pela `ponte/`; a pasta `livros/` do estante-privado está vazia).
